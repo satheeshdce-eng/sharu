@@ -21,6 +21,7 @@ jobs:
       - run: flutter create --project-name morning_scanner --platforms android .
       - run: |
           cat << 'EOF' > lib/main.dart
+          import 'dart:convert';
           import 'package:flutter/material.dart';
 
           void main() {
@@ -68,6 +69,32 @@ jobs:
               required this.isTopMove,
               required this.reason,
             });
+
+            Map<String, dynamic> toJson() => {
+                  'symbol': symbol,
+                  'ltp': ltp,
+                  'change': change,
+                  'volumeRatio': volumeRatio,
+                  'entry': entry,
+                  'stopLoss': stopLoss,
+                  'target': target,
+                  'isMcTrending': isMcTrending,
+                  'isTopMove': isTopMove,
+                  'reason': reason,
+                };
+
+            factory StockPick.fromJson(Map<String, dynamic> j) => StockPick(
+                  symbol: (j['symbol'] ?? '').toString(),
+                  ltp: (j['ltp'] ?? '').toString(),
+                  change: (j['change'] ?? '').toString(),
+                  volumeRatio: (j['volumeRatio'] ?? '2.0x Avg').toString(),
+                  entry: (j['entry'] ?? '').toString(),
+                  stopLoss: (j['stopLoss'] ?? '').toString(),
+                  target: (j['target'] ?? '').toString(),
+                  isMcTrending: j['isMcTrending'] == true,
+                  isTopMove: j['isTopMove'] != false,
+                  reason: (j['reason'] ?? '9:15–9:25 Scan').toString(),
+                );
           }
 
           class TopStocksScreen extends StatefulWidget {
@@ -80,8 +107,8 @@ jobs:
           class _TopStocksScreenState extends State<TopStocksScreen> {
             String filterMode = 'ALL';
 
-            final List<StockPick> allPicks = const [
-              StockPick(
+            List<StockPick> picks = [
+              const StockPick(
                 symbol: 'TRENT',
                 ltp: '₹7,145.50',
                 change: '+3.42%',
@@ -93,7 +120,7 @@ jobs:
                 isTopMove: true,
                 reason: 'MC Trending + 9:15–9:25 High Break',
               ),
-              StockPick(
+              const StockPick(
                 symbol: 'HAL',
                 ltp: '₹4,420.00',
                 change: '+2.90%',
@@ -105,7 +132,7 @@ jobs:
                 isTopMove: true,
                 reason: 'MC Top Trending + Strong Volume',
               ),
-              StockPick(
+              const StockPick(
                 symbol: 'ICICIBANK',
                 ltp: '₹1,298.20',
                 change: '+1.85%',
@@ -117,27 +144,177 @@ jobs:
                 isTopMove: true,
                 reason: 'Top 9:15–9:25 Morning Momentum',
               ),
-              StockPick(
-                symbol: 'HDFCLIFE',
-                ltp: '₹712.40',
-                change: '+2.15%',
-                volumeRatio: '1.9x Avg',
-                entry: '₹714',
-                stopLoss: '₹706',
-                target: '₹728',
-                isMcTrending: true,
-                isTopMove: false,
-                reason: 'Moneycontrol Trending Watchlist',
-              ),
             ];
 
             List<StockPick> get filteredPicks {
               if (filterMode == 'MC') {
-                return allPicks.where((s) => s.isMcTrending).toList();
+                return picks.where((s) => s.isMcTrending).toList();
               } else if (filterMode == 'MOVE') {
-                return allPicks.where((s) => s.isTopMove).toList();
+                return picks.where((s) => s.isTopMove).toList();
               }
-              return allPicks;
+              return picks;
+            }
+
+            void _openAddStockDialog() {
+              final symCtrl = TextEditingController();
+              final ltpCtrl = TextEditingController(text: '₹');
+              final chgCtrl = TextEditingController(text: '+2.50%');
+              final volCtrl = TextEditingController(text: '2.5x Avg');
+              final entCtrl = TextEditingController(text: '₹');
+              final slCtrl = TextEditingController(text: '₹');
+              final tgtCtrl = TextEditingController(text: '₹');
+              final rsnCtrl = TextEditingController(text: '9:15–9:25 Top Move');
+              bool mc = true;
+              bool move = true;
+
+              showDialog(
+                context: context,
+                builder: (ctx) {
+                  return StatefulBuilder(
+                    builder: (ctx, setDlg) => AlertDialog(
+                      backgroundColor: const Color(0xFF1E293B),
+                      title: const Text('புதிய Stock சேர்க்க', style: TextStyle(fontSize: 16)),
+                      content: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextField(
+                              controller: symCtrl,
+                              decoration: const InputDecoration(labelText: 'Symbol (e.g. RELIANCE)'),
+                            ),
+                            TextField(
+                              controller: ltpCtrl,
+                              decoration: const InputDecoration(labelText: 'LTP'),
+                            ),
+                            TextField(
+                              controller: chgCtrl,
+                              decoration: const InputDecoration(labelText: 'Change %'),
+                            ),
+                            TextField(
+                              controller: volCtrl,
+                              decoration: const InputDecoration(labelText: 'Volume Ratio'),
+                            ),
+                            TextField(
+                              controller: entCtrl,
+                              decoration: const InputDecoration(labelText: '9:30 Entry'),
+                            ),
+                            TextField(
+                              controller: slCtrl,
+                              decoration: const InputDecoration(labelText: 'Stop Loss'),
+                            ),
+                            TextField(
+                              controller: tgtCtrl,
+                              decoration: const InputDecoration(labelText: 'Target'),
+                            ),
+                            TextField(
+                              controller: rsnCtrl,
+                              decoration: const InputDecoration(labelText: 'Reason / Note'),
+                            ),
+                            CheckboxListTile(
+                              title: const Text('MC Trending', style: TextStyle(fontSize: 13)),
+                              value: mc,
+                              onChanged: (v) => setDlg(() => mc = v ?? false),
+                            ),
+                            CheckboxListTile(
+                              title: const Text('9:15–9:25 Top Move', style: TextStyle(fontSize: 13)),
+                              value: move,
+                              onChanged: (v) => setDlg(() => move = v ?? false),
+                            ),
+                          ],
+                        ),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Cancel'),
+                        ),
+                        ElevatedButton(
+                          onPressed: () {
+                            if (symCtrl.text.trim().isEmpty) return;
+                            setState(() {
+                              picks.insert(
+                                0,
+                                StockPick(
+                                  symbol: symCtrl.text.trim().toUpperCase(),
+                                  ltp: ltpCtrl.text.trim(),
+                                  change: chgCtrl.text.trim(),
+                                  volumeRatio: volCtrl.text.trim(),
+                                  entry: entCtrl.text.trim(),
+                                  stopLoss: slCtrl.text.trim(),
+                                  target: tgtCtrl.text.trim(),
+                                  isMcTrending: mc,
+                                  isTopMove: move,
+                                  reason: rsnCtrl.text.trim(),
+                                ),
+                              );
+                            });
+                            Navigator.pop(ctx);
+                          },
+                          child: const Text('Add'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              );
+            }
+
+            void _openJsonImportDialog() {
+              final jsonCtrl = TextEditingController(
+                text: jsonEncode([
+                  {
+                    'symbol': 'TATAMOTORS',
+                    'ltp': '₹985.00',
+                    'change': '+2.65%',
+                    'volumeRatio': '2.4x Avg',
+                    'entry': '₹988',
+                    'stopLoss': '₹979',
+                    'target': '₹1,004',
+                    'isMcTrending': true,
+                    'isTopMove': true,
+                    'reason': '9:15–9:25 Morning Breakout + MC Trending'
+                  }
+                ]),
+              );
+              showDialog(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  backgroundColor: const Color(0xFF1E293B),
+                  title: const Text('JSON Paste / Load', style: TextStyle(fontSize: 16)),
+                  content: TextField(
+                    controller: jsonCtrl,
+                    maxLines: 8,
+                    style: const TextStyle(fontSize: 12),
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                      hintText: 'JSON array paste here',
+                    ),
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                    ElevatedButton(
+                      onPressed: () {
+                        try {
+                          final decoded = jsonDecode(jsonCtrl.text) as List;
+                          final loaded = decoded
+                              .map((e) => StockPick.fromJson(Map<String, dynamic>.from(e as Map)))
+                              .toList();
+                          setState(() => picks = loaded);
+                          Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('${loaded.length} stocks loaded')),
+                          );
+                        } catch (_) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Invalid JSON format')),
+                          );
+                        }
+                      },
+                      child: const Text('Load List'),
+                    ),
+                  ],
+                ),
+              );
             }
 
             @override
@@ -147,30 +324,35 @@ jobs:
                 appBar: AppBar(
                   backgroundColor: const Color(0xFF020617),
                   title: const Text(
-                    '9:30 AM Top Stocks',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    '9:30 Scanner',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                   ),
                   actions: [
-                    Container(
-                      margin: const EdgeInsets.only(right: 12),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF14532D),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: const Center(
-                        child: Text(
-                          '9:15–9:25 Filter',
-                          style: TextStyle(fontSize: 12, color: Color(0xFF4ADE80), fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    )
+                    IconButton(
+                      icon: const Icon(Icons.data_object),
+                      tooltip: 'Import JSON',
+                      onPressed: _openJsonImportDialog,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_sweep),
+                      tooltip: 'Clear All',
+                      onPressed: () {
+                        setState(() => picks.clear());
+                      },
+                    ),
                   ],
+                ),
+                floatingActionButton: FloatingActionButton(
+                  backgroundColor: const Color(0xFF22C55E),
+                  foregroundColor: const Color(0xFF022C22),
+                  onPressed: _openAddStockDialog,
+                  child: const Icon(Icons.add),
                 ),
                 body: Column(
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.all(12),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                       child: Row(
                         children: [
                           _buildChip('முக்கியமானவை', 'ALL'),
@@ -182,92 +364,101 @@ jobs:
                       ),
                     ),
                     Expanded(
-                      child: ListView.builder(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        itemCount: items.length,
-                        itemBuilder: (context, index) {
-                          final s = items[index];
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: const BorderSide(color: Color(0xFF334155)),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.all(14),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Text(
-                                        s.symbol,
-                                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                                      ),
-                                      Text(
-                                        '${s.ltp} (${s.change})',
-                                        style: const TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.bold,
-                                          color: Color(0xFF4ADE80),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 6,
-                                    children: [
-                                      if (s.isMcTrending)
-                                        _badge('MC Trending', const Color(0xFF713F12), const Color(0xFFFDE047)),
-                                      if (s.isTopMove)
-                                        _badge('9:15–9:25 Top', const Color(0xFF064E3B), const Color(0xFF6EE7B7)),
-                                      _badge('Vol ${s.volumeRatio}', const Color(0xFF334155), Colors.white70),
-                                    ],
-                                  ),
-                                  const Divider(height: 20, color: Color(0xFF334155)),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      _metric('9:30 Entry', s.entry, Colors.white),
-                                      _metric('Stop Loss', s.stopLoss, const Color(0xFFF87171)),
-                                      _metric('Target', s.target, const Color(0xFF4ADE80)),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          s.reason,
-                                          style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-                                        ),
-                                      ),
-                                      ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: const Color(0xFF22C55E),
-                                          foregroundColor: const Color(0xFF022C22),
-                                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                        ),
-                                        onPressed: () {
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            SnackBar(
-                                              content: Text('${s.symbol} | Entry: ${s.entry} | SL: ${s.stopLoss}'),
-                                            ),
-                                          );
-                                        },
-                                        child: const Text('9:30 Ready', style: TextStyle(fontWeight: FontWeight.bold)),
-                                      ),
-                                    ],
-                                  ),
-                                ],
+                      child: items.isEmpty
+                          ? const Center(
+                              child: Text(
+                                '+ பட்டனைத் தொட்டு 9:15–9:25 ஸ்டாக்குகளைச் சேர்க்கவும்',
+                                style: TextStyle(color: Color(0xFF94A3B8)),
                               ),
+                            )
+                          : ListView.builder(
+                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 80),
+                              itemCount: items.length,
+                              itemBuilder: (context, index) {
+                                final s = items[index];
+                                return Card(
+                                  margin: const EdgeInsets.only(bottom: 12),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                    side: const BorderSide(color: Color(0xFF334155)),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Text(
+                                              s.symbol,
+                                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                                            ),
+                                            Text(
+                                              '${s.ltp} (${s.change})',
+                                              style: const TextStyle(
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.bold,
+                                                color: Color(0xFF4ADE80),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          children: [
+                                            if (s.isMcTrending)
+                                              _badge('MC Trending', const Color(0xFF713F12), const Color(0xFFFDE047)),
+                                            if (s.isTopMove)
+                                              _badge('9:15–9:25 Top', const Color(0xFF064E3B), const Color(0xFF6EE7B7)),
+                                            _badge('Vol ${s.volumeRatio}', const Color(0xFF334155), Colors.white70),
+                                          ],
+                                        ),
+                                        const Divider(height: 20, color: Color(0xFF334155)),
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            _metric('9:30 Entry', s.entry, Colors.white),
+                                            _metric('Stop Loss', s.stopLoss, const Color(0xFFF87171)),
+                                            _metric('Target', s.target, const Color(0xFF4ADE80)),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 12),
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                s.reason,
+                                                style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            ElevatedButton(
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor: const Color(0xFF22C55E),
+                                                foregroundColor: const Color(0xFF022C22),
+                                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                              ),
+                                              onPressed: () {
+                                                ScaffoldMessenger.of(context).showSnackBar(
+                                                  SnackBar(
+                                                    content: Text('${s.symbol} | Entry: ${s.entry} | SL: ${s.stopLoss}'),
+                                                  ),
+                                                );
+                                              },
+                                              child: const Text('9:30 Ready', style: TextStyle(fontWeight: FontWeight.bold)),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
-                          );
-                        },
-                      ),
                     ),
                   ],
                 ),
@@ -277,7 +468,7 @@ jobs:
             Widget _buildChip(String label, String mode) {
               final selected = filterMode == mode;
               return ChoiceChip(
-                label: Text(label),
+                label: Text(label, style: const TextStyle(fontSize: 12)),
                 selected: selected,
                 selectedColor: const Color(0xFF0284C7),
                 onSelected: (_) => setState(() => filterMode = mode),
