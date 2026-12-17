@@ -1,0 +1,255 @@
+import 'package:flutter/material.dart';
+
+void main() {
+runApp(const MorningScannerApp());
+}
+
+class MorningScannerApp extends StatelessWidget {
+const MorningScannerApp({super.key});
+
+@override
+Widget build(BuildContext context) {
+return MaterialApp(
+title: '9:30 Top Scanner',
+debugShowCheckedModeBanner: false,
+theme: ThemeData.dark().copyWith(
+scaffoldBackgroundColor: const Color(0xFF0F172A),
+cardColor: const Color(0xFF1E293B),
+),
+home: const TopStocksScreen(),
+);
+}
+}
+
+class StockPick {
+final String symbol;
+final String ltp;
+final String change;
+final String volumeRatio;
+final String entry;
+final String stopLoss;
+final String target;
+final bool isMcTrending;
+final bool isTopMove;
+final String reason;
+
+const StockPick({
+required this.symbol,
+required this.ltp,
+required this.change,
+required this.volumeRatio,
+required this.entry,
+required this.stopLoss,
+required this.target,
+required this.isMcTrending,
+required this.isTopMove,
+required this.reason,
+});
+}
+
+class TopStocksScreen extends StatefulWidget {
+const TopStocksScreen({super.key});
+
+@override
+State<TopStocksScreen> createState() => _TopStocksScreenState();
+}
+
+class _TopStocksScreenState extends State<TopStocksScreen> {
+String filterMode = 'ALL'; // ALL, MC, MOVE
+
+// 9:15 - 9:25 AM Top Movement + Moneycontrol Trending Filtered Stocks
+final List<StockPick> allPicks = const [
+StockPick(
+symbol: 'TRENT',
+ltp: '₹7,145.50',
+change: '+3.42%',
+volumeRatio: '2.8x Avg',
+entry: '₹7,150',
+stopLoss: '₹7,085',
+target: '₹7,260',
+isMcTrending: true,
+isTopMove: true,
+reason: 'MC Trending + 9:15–9:25 High Break',
+),
+StockPick(
+symbol: 'HAL',
+ltp: '₹4,420.00',
+change: '+2.90%',
+volumeRatio: '3.1x Avg',
+entry: '₹4,425',
+stopLoss: '₹4,370',
+target: '₹4,510',
+isMcTrending: true,
+isTopMove: true,
+reason: 'MC Top Trending + Strong Volume',
+),
+StockPick(
+symbol: 'ICICIBANK',
+ltp: '₹1,298.20',
+change: '+1.85%',
+volumeRatio: '2.1x Avg',
+entry: '₹1,300',
+stopLoss: '₹1,289',
+target: '₹1,318',
+isMcTrending: false,
+isTopMove: true,
+reason: 'Top 9:15–9:25 Morning Momentum',
+),
+StockPick(
+symbol: 'HDFCLIFE',
+ltp: '₹712.40',
+change: '+2.15%',
+volumeRatio: '1.9x Avg',
+entry: '₹714',
+stopLoss: '₹706',
+target: '₹728',
+isMcTrending: true,
+isTopMove: false,
+reason: 'Moneycontrol Trending Watchlist',
+),
+ ];
+
+List<StockPick> get filteredPicks {
+if (filterMode == 'MC') {
+return allPicks.where((s) => s.isMcTrending).toList();
+} else if (filterMode == 'MOVE') {
+return allPicks.where((s) => s.isTopMove).toList();
+}
+return allPicks;
+}
+
+@override
+Widget build(BuildContext context) {
+final items = filteredPicks;
+return Scaffold(
+appBar: AppBar(
+backgroundColor: const Color(0xFF020617),
+title: const Text(
+'9:30 AM Top Stocks',
+style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+),
+actions: [
+Container(
+margin: const EdgeInsets.only(right: 12),
+padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+decoration: BoxDecoration(
+color: const Color(0xFF14532D),
+borderRadius: BorderRadius.circular(20),
+),
+child: const Center(
+child: Text(
+'9:15–9:25 Filter',
+style: TextStyle(fontSize: 12, color: Color(0xFF4ADE80), fontWeight: FontWeight.w600),
+),
+),
+)
+ ],
+),
+body: Column(
+children: [
+Padding(
+padding: const EdgeInsets.all(12),
+child: Row(
+children: [
+_buildChip('முக்கியமானவை', 'ALL'),
+const SizedBox(width: 8),
+_buildChip('9:15–9:25 Move', 'MOVE'),
+const SizedBox(width: 8),
+_buildChip('MC Trending', 'MC'),
+ ],
+),
+),
+Expanded(
+child: ListView.builder(
+padding: const EdgeInsets.symmetric(horizontal: 12),
+itemCount: items.length,
+itemBuilder: (context, index) {
+final s = items[index];
+return Card(
+margin: const EdgeInsets.only(bottom: 12),
+shape: RoundedRectangleBorder(
+borderRadius: BorderRadius.circular(12),
+side: const BorderSide(color: Color(0xFF334155)),
+),
+child: Padding(
+padding: const EdgeInsets.all(14),
+child: Column(
+crossAxisAlignment: CrossAxisAlignment.start,
+children: [
+Row(
+mainAxisAlignment: MainAxisAlignment.spaceBetween,
+children: [
+Text(
+s.symbol,
+style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+),
+Text(
+'{s.change})',
+style: const TextStyle(
+fontSize: 15,
+fontWeight: FontWeight.bold,
+color: Color(0xFF4ADE80),
+),
+),
+ ],
+),
+const SizedBox(height: 8),
+Wrap(
+spacing: 6,
+children: [
+if (s.isMcTrending)
+_badge('MC Trending', const Color(0xFF713F12), const Color(0xFFFDE047)),
+if (s.isTopMove)
+_badge('9:15–9:25 Top', const Color(0xFF064E3B), const Color(0xFF6EE7B7)),
+_badge('Vol latex
+{s.volumeRatio}', const Color(0xFF334155), Colors.white70), ], ), const Divider(height: 20, color: Color(0xFF334155)), Row( mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [ _metric('9:30 Entry', s.entry, Colors.white), _metric('Stop Loss', s.stopLoss, const Color(0xFFF87171)), _metric('Target', s.target, const Color(0xFF4ADE80)), ], ), const SizedBox(height: 12), Row( mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [ Expanded( child: Text( s.reason, style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)), ), ), ElevatedButton( style: ElevatedButton.styleFrom( backgroundColor: const Color(0xFF22C55E), foregroundColor: const Color(0xFF022C22), padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8), ), onPressed: () { ScaffoldMessenger.of(context).showSnackBar( SnackBar( content: Text('
+
+{s.symbol} | Entry: {s.stopLoss}'),
+),
+);
+},
+child: const Text('9:30 Ready', style: TextStyle(fontWeight: FontWeight.bold)),
+),
+ ],
+),
+],
+),
+),
+);
+},
+),
+),
+],
+),
+);
+}
+
+Widget buildChip(String label, String mode) {
+final selected = filterMode == mode;
+return ChoiceChip(
+label: Text(label),
+selected: selected,
+selectedColor: const Color(0xFF0284C7),
+onSelected: () => setState(() => filterMode = mode),
+);
+}
+
+Widget _badge(String text, Color bg, Color fg) {
+return Container(
+padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+child: Text(text, style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w600)),
+);
+}
+
+Widget _metric(String label, String value, Color color) {
+return Column(
+crossAxisAlignment: CrossAxisAlignment.start,
+children: [
+Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8))),
+const SizedBox(height: 2),
+Text(value, style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color)),
+ ],
+);
+}
+}
