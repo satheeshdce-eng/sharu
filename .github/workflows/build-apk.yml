@@ -27,28 +27,46 @@ jobs:
           import 'package:flutter/material.dart';
 
           void main() {
-            runApp(const MorningScannerApp());
+            runApp(const NeonScannerApp());
           }
 
-          class MorningScannerApp extends StatelessWidget {
-            const MorningScannerApp({super.key});
+          class NeonScannerApp extends StatelessWidget {
+            const NeonScannerApp({super.key});
 
             @override
             Widget build(BuildContext context) {
               return MaterialApp(
-                title: '9:30 Top Scanner',
+                title: '9:30 Neon Pro',
                 debugShowCheckedModeBanner: false,
                 theme: ThemeData.dark().copyWith(
-                  scaffoldBackgroundColor: const Color(0xFF070B14),
-                  cardColor: const Color(0xFF111827),
+                  scaffoldBackgroundColor: const Color(0xFF050505),
+                  cardColor: const Color(0xFF121412),
                 ),
-                home: const TopStocksScreen(),
+                home: const NeonHomeShell(),
               );
             }
           }
 
+          class CandlePoint {
+            final double open;
+            final double high;
+            final double low;
+            final double close;
+            final double volume;
+
+            const CandlePoint({
+              required this.open,
+              required this.high,
+              required this.low,
+              required this.close,
+              required this.volume,
+            });
+          }
+
           class StockPick {
             final String symbol;
+            final String subtitle;
+            final double ltpNum;
             final String ltp;
             final String change;
             final String volumeRatio;
@@ -58,9 +76,12 @@ jobs:
             final bool isMcTrending;
             final bool isTopMove;
             final String reason;
+            final List<CandlePoint> candles;
 
             const StockPick({
               required this.symbol,
+              required this.subtitle,
+              required this.ltpNum,
               required this.ltp,
               required this.change,
               required this.volumeRatio,
@@ -70,54 +91,75 @@ jobs:
               required this.isMcTrending,
               required this.isTopMove,
               required this.reason,
+              required this.candles,
             });
 
-            Map<String, dynamic> toJson() => {
-                  'symbol': symbol,
-                  'ltp': ltp,
-                  'change': change,
-                  'volumeRatio': volumeRatio,
-                  'entry': entry,
-                  'stopLoss': stopLoss,
-                  'target': target,
-                  'isMcTrending': isMcTrending,
-                  'isTopMove': isTopMove,
-                  'reason': reason,
-                };
-
-            factory StockPick.fromJson(Map<String, dynamic> j) => StockPick(
-                  symbol: (j['symbol'] ?? '').toString(),
-                  ltp: (j['ltp'] ?? '').toString(),
-                  change: (j['change'] ?? '').toString(),
-                  volumeRatio: (j['volumeRatio'] ?? '2.0x Avg').toString(),
-                  entry: (j['entry'] ?? '').toString(),
-                  stopLoss: (j['stopLoss'] ?? '').toString(),
-                  target: (j['target'] ?? '').toString(),
-                  isMcTrending: j['isMcTrending'] == true,
-                  isTopMove: j['isTopMove'] != false,
-                  reason: (j['reason'] ?? '9:15–9:25 Scan').toString(),
-                );
+            factory StockPick.fromJson(Map<String, dynamic> j) {
+              final rawLtp = (j['ltp'] ?? '₹1,000').toString();
+              final parsed = double.tryParse(rawLtp.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 1000.0;
+              return StockPick(
+                symbol: (j['symbol'] ?? 'STOCK').toString(),
+                subtitle: (j['subtitle'] ?? 'NSE 5m Momentum').toString(),
+                ltpNum: parsed,
+                ltp: rawLtp,
+                change: (j['change'] ?? '+2.40%').toString(),
+                volumeRatio: (j['volumeRatio'] ?? '2.5x Avg').toString(),
+                entry: (j['entry'] ?? rawLtp).toString(),
+                stopLoss: (j['stopLoss'] ?? '₹980').toString(),
+                target: (j['target'] ?? '₹1,030').toString(),
+                isMcTrending: j['isMcTrending'] == true,
+                isTopMove: j['isTopMove'] != false,
+                reason: (j['reason'] ?? '9:15–9:25 Top Move').toString(),
+                candles: _generateCandles(parsed, 18),
+              );
+            }
           }
 
-          class TopStocksScreen extends StatefulWidget {
-            const TopStocksScreen({super.key});
+          List<CandlePoint> _generateCandles(double base, int count) {
+            final rnd = Random(base.toInt() + 42);
+            double cur = base * 0.975;
+            final list = <CandlePoint>[];
+            for (int i = 0; i < count; i++) {
+              final drift = (rnd.nextDouble() - 0.42) * (base * 0.008);
+              final open = cur;
+              final close = max(1.0, open + drift);
+              final high = max(open, close) + rnd.nextDouble() * (base * 0.005);
+              final low = max(1.0, min(open, close) - rnd.nextDouble() * (base * 0.005));
+              final vol = 20 + rnd.nextDouble() * 80;
+              list.add(CandlePoint(open: open, high: high, low: low, close: close, volume: vol));
+              cur = close;
+            }
+            return list;
+          }
+
+          class NeonHomeShell extends StatefulWidget {
+            const NeonHomeShell({super.key});
 
             @override
-            State<TopStocksScreen> createState() => _TopStocksScreenState();
+            State<NeonHomeShell> createState() => _NeonHomeShellState();
           }
 
-          class _TopStocksScreenState extends State<TopStocksScreen>
+          class _NeonHomeShellState extends State<NeonHomeShell>
               with SingleTickerProviderStateMixin {
+            int navIndex = 0;
             String filterMode = 'ALL';
             bool autoRefresh = true;
             int refreshSeconds = 15;
-            String lastSyncTime = 'Ready';
+            String lastSyncTime = 'Live';
+            int selectedStockIndex = 0;
             Timer? _timer;
             late final AnimationController _glowCtrl;
 
+            static const Color neonLime = Color(0xFFA3E635);
+            static const Color neonLimeBright = Color(0xFFBEF264);
+            static const Color darkBg = Color(0xFF050505);
+            static const Color cardSurface = Color(0xFF121412);
+
             List<StockPick> picks = [
-              const StockPick(
+              StockPick(
                 symbol: 'TRENT',
+                subtitle: 'Trent Ltd · 9:15–9:25',
+                ltpNum: 7145.50,
                 ltp: '₹7,145.50',
                 change: '+3.42%',
                 volumeRatio: '2.8x Avg',
@@ -127,9 +169,12 @@ jobs:
                 isMcTrending: true,
                 isTopMove: true,
                 reason: 'MC Trending + 9:15–9:25 High Break',
+                candles: _generateCandles(7145.50, 18),
               ),
-              const StockPick(
+              StockPick(
                 symbol: 'HAL',
+                subtitle: 'Hindustan Aero · 9:15–9:25',
+                ltpNum: 4420.00,
                 ltp: '₹4,420.00',
                 change: '+2.90%',
                 volumeRatio: '3.1x Avg',
@@ -139,9 +184,12 @@ jobs:
                 isMcTrending: true,
                 isTopMove: true,
                 reason: 'MC Top Trending + Strong Volume',
+                candles: _generateCandles(4420.00, 18),
               ),
-              const StockPick(
+              StockPick(
                 symbol: 'ICICIBANK',
+                subtitle: 'ICICI Bank · Momentum',
+                ltpNum: 1298.20,
                 ltp: '₹1,298.20',
                 change: '+1.85%',
                 volumeRatio: '2.1x Avg',
@@ -151,6 +199,7 @@ jobs:
                 isMcTrending: false,
                 isTopMove: true,
                 reason: 'Top 9:15–9:25 Morning Momentum',
+                candles: _generateCandles(1298.20, 18),
               ),
             ];
 
@@ -168,17 +217,11 @@ jobs:
               _timer?.cancel();
               if (!autoRefresh) return;
               _timer = Timer.periodic(Duration(seconds: refreshSeconds), (_) {
-                _tickRefresh();
-              });
-            }
-
-            void _tickRefresh() {
-              if (!mounted) return;
-              final now = TimeOfDay.now();
-              final hh = now.hour.toString().padLeft(2, '0');
-              final mm = now.minute.toString().padLeft(2, '0');
-              setState(() {
-                lastSyncTime = '$hh:$mm';
+                if (!mounted) return;
+                final now = TimeOfDay.now();
+                final hh = now.hour.toString().padLeft(2, '0');
+                final mm = now.minute.toString().padLeft(2, '0');
+                setState(() => lastSyncTime = '$hh:$mm');
               });
             }
 
@@ -187,12 +230,6 @@ jobs:
               _timer?.cancel();
               _glowCtrl.dispose();
               super.dispose();
-            }
-
-            bool get _isMorningScanWindow {
-              final now = TimeOfDay.now();
-              final mins = now.hour * 60 + now.minute;
-              return mins >= (9 * 60 + 15) && mins <= (9 * 60 + 25);
             }
 
             List<StockPick> get filteredPicks {
@@ -204,53 +241,82 @@ jobs:
               return picks;
             }
 
-            void _openAutoRefreshSettings() {
-              int tempSec = refreshSeconds;
-              bool tempAuto = autoRefresh;
+            void _openAddDialog() {
+              final symCtrl = TextEditingController();
+              final ltpCtrl = TextEditingController(text: '₹1,500.00');
+              final chgCtrl = TextEditingController(text: '+2.45%');
+              final volCtrl = TextEditingController(text: '2.6x Avg');
+              final entCtrl = TextEditingController(text: '₹1,505');
+              final slCtrl = TextEditingController(text: '₹1,490');
+              final tgtCtrl = TextEditingController(text: '₹1,535');
+              final rsnCtrl = TextEditingController(text: '9:15–9:25 Top Move + MC');
+              bool mc = true;
+              bool move = true;
+
               showDialog(
                 context: context,
                 builder: (ctx) => StatefulBuilder(
                   builder: (ctx, setDlg) => AlertDialog(
-                    backgroundColor: const Color(0xFF111827),
-                    title: const Text('Auto Refresh அமைப்பு', style: TextStyle(fontSize: 16)),
-                    content: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SwitchListTile(
-                          title: const Text('Auto Refresh', style: TextStyle(fontSize: 14)),
-                          value: tempAuto,
-                          activeColor: const Color(0xFF22C55E),
-                          onChanged: (v) => setDlg(() => tempAuto = v),
-                        ),
-                        const SizedBox(height: 8),
-                        const Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text('Refresh இடைவெளி:', style: TextStyle(fontSize: 12, color: Colors.white70)),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          children: [10, 15, 30, 60].map((sec) {
-                            final sel = tempSec == sec;
-                            return ChoiceChip(
-                              label: Text('${sec}s'),
-                              selected: sel,
-                              selectedColor: const Color(0xFF0284C7),
-                              onSelected: (_) => setDlg(() => tempSec = sec),
-                            );
-                          }).toList(),
-                        ),
-                      ],
+                    backgroundColor: cardSurface,
+                    title: const Text('Add 9:15–9:25 Stock', style: TextStyle(fontSize: 16, color: neonLime)),
+                    content: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextField(controller: symCtrl, decoration: const InputDecoration(labelText: 'Symbol')),
+                          TextField(controller: ltpCtrl, decoration: const InputDecoration(labelText: 'LTP')),
+                          TextField(controller: chgCtrl, decoration: const InputDecoration(labelText: 'Change %')),
+                          TextField(controller: volCtrl, decoration: const InputDecoration(labelText: 'Volume')),
+                          TextField(controller: entCtrl, decoration: const InputDecoration(labelText: '9:30 Entry')),
+                          TextField(controller: slCtrl, decoration: const InputDecoration(labelText: 'Stop Loss')),
+                          TextField(controller: tgtCtrl, decoration: const InputDecoration(labelText: 'Target')),
+                          TextField(controller: rsnCtrl, decoration: const InputDecoration(labelText: 'Note')),
+                          CheckboxListTile(
+                            title: const Text('MC Trending', style: TextStyle(fontSize: 13)),
+                            activeColor: neonLime,
+                            checkColor: Colors.black,
+                            value: mc,
+                            onChanged: (v) => setDlg(() => mc = v ?? false),
+                          ),
+                          CheckboxListTile(
+                            title: const Text('9:15–9:25 Top Move', style: TextStyle(fontSize: 13)),
+                            activeColor: neonLime,
+                            checkColor: Colors.black,
+                            value: move,
+                            onChanged: (v) => setDlg(() => move = v ?? false),
+                          ),
+                        ],
+                      ),
                     ),
                     actions: [
-                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
                       ElevatedButton(
+                        style: ElevatedButton.styleFrom(backgroundColor: neonLime, foregroundColor: Colors.black),
                         onPressed: () {
+                          if (symCtrl.text.trim().isEmpty) return;
+                          final price = double.tryParse(ltpCtrl.text.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 1500.0;
+                          final sym = symCtrl.text.trim().toUpperCase();
                           setState(() {
-                            autoRefresh = tempAuto;
-                            refreshSeconds = tempSec;
+                            picks.insert(
+                              0,
+                              StockPick(
+                                symbol: sym,
+                                subtitle: '$sym · 9:15–9:25 Scan',
+                                ltpNum: price,
+                                ltp: ltpCtrl.text.trim(),
+                                change: chgCtrl.text.trim(),
+                                volumeRatio: volCtrl.text.trim(),
+                                entry: entCtrl.text.trim(),
+                                stopLoss: slCtrl.text.trim(),
+                                target: tgtCtrl.text.trim(),
+                                isMcTrending: mc,
+                                isTopMove: move,
+                                reason: rsnCtrl.text.trim(),
+                                candles: _generateCandles(price, 18),
+                              ),
+                            );
+                            selectedStockIndex = 0;
                           });
-                          _startTimer();
                           Navigator.pop(ctx);
                         },
                         child: const Text('Save'),
@@ -261,127 +327,55 @@ jobs:
               );
             }
 
-            void _openAddStockDialog() {
-              final symCtrl = TextEditingController();
-              final ltpCtrl = TextEditingController(text: '₹');
-              final chgCtrl = TextEditingController(text: '+2.50%');
-              final volCtrl = TextEditingController(text: '2.5x Avg');
-              final entCtrl = TextEditingController(text: '₹');
-              final slCtrl = TextEditingController(text: '₹');
-              final tgtCtrl = TextEditingController(text: '₹');
-              final rsnCtrl = TextEditingController(text: '9:15–9:25 Top Move');
-              bool mc = true;
-              bool move = true;
-
-              showDialog(
-                context: context,
-                builder: (ctx) => StatefulBuilder(
-                  builder: (ctx, setDlg) => AlertDialog(
-                    backgroundColor: const Color(0xFF111827),
-                    title: const Text('புதிய Stock சேர்க்க', style: TextStyle(fontSize: 16)),
-                    content: SingleChildScrollView(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          TextField(controller: symCtrl, decoration: const InputDecoration(labelText: 'Symbol')),
-                          TextField(controller: ltpCtrl, decoration: const InputDecoration(labelText: 'LTP')),
-                          TextField(controller: chgCtrl, decoration: const InputDecoration(labelText: 'Change %')),
-                          TextField(controller: volCtrl, decoration: const InputDecoration(labelText: 'Volume Ratio')),
-                          TextField(controller: entCtrl, decoration: const InputDecoration(labelText: '9:30 Entry')),
-                          TextField(controller: slCtrl, decoration: const InputDecoration(labelText: 'Stop Loss')),
-                          TextField(controller: tgtCtrl, decoration: const InputDecoration(labelText: 'Target')),
-                          TextField(controller: rsnCtrl, decoration: const InputDecoration(labelText: 'Reason / Note')),
-                          CheckboxListTile(
-                            title: const Text('MC Trending', style: TextStyle(fontSize: 13)),
-                            value: mc,
-                            onChanged: (v) => setDlg(() => mc = v ?? false),
-                          ),
-                          CheckboxListTile(
-                            title: const Text('9:15–9:25 Top Move', style: TextStyle(fontSize: 13)),
-                            value: move,
-                            onChanged: (v) => setDlg(() => move = v ?? false),
-                          ),
-                        ],
-                      ),
-                    ),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-                      ElevatedButton(
-                        onPressed: () {
-                          if (symCtrl.text.trim().isEmpty) return;
-                          setState(() {
-                            picks.insert(
-                              0,
-                              StockPick(
-                                symbol: symCtrl.text.trim().toUpperCase(),
-                                ltp: ltpCtrl.text.trim(),
-                                change: chgCtrl.text.trim(),
-                                volumeRatio: volCtrl.text.trim(),
-                                entry: entCtrl.text.trim(),
-                                stopLoss: slCtrl.text.trim(),
-                                target: tgtCtrl.text.trim(),
-                                isMcTrending: mc,
-                                isTopMove: move,
-                                reason: rsnCtrl.text.trim(),
-                              ),
-                            );
-                          });
-                          Navigator.pop(ctx);
-                        },
-                        child: const Text('Add'),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-
-            void _openJsonImportDialog() {
-              final jsonCtrl = TextEditingController(
+            void _openJsonDialog() {
+              final ctrl = TextEditingController(
                 text: jsonEncode([
                   {
-                    'symbol': 'TATAMOTORS',
-                    'ltp': '₹985.00',
-                    'change': '+2.65%',
-                    'volumeRatio': '2.4x Avg',
-                    'entry': '₹988',
-                    'stopLoss': '₹979',
-                    'target': '₹1,004',
+                    'symbol': 'RELIANCE',
+                    'ltp': '₹2,945.00',
+                    'change': '+2.35%',
+                    'volumeRatio': '2.7x Avg',
+                    'entry': '₹2,950',
+                    'stopLoss': '₹2,925',
+                    'target': '₹2,995',
                     'isMcTrending': true,
                     'isTopMove': true,
-                    'reason': '9:15–9:25 Morning Breakout + MC Trending'
+                    'reason': 'MC Trending + 9:15–9:25 Breakout'
                   }
                 ]),
               );
               showDialog(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  backgroundColor: const Color(0xFF111827),
-                  title: const Text('JSON Paste / Load', style: TextStyle(fontSize: 16)),
+                  backgroundColor: cardSurface,
+                  title: const Text('Import JSON List', style: TextStyle(fontSize: 16, color: neonLime)),
                   content: TextField(
-                    controller: jsonCtrl,
-                    maxLines: 8,
+                    controller: ctrl,
+                    maxLines: 7,
                     style: const TextStyle(fontSize: 12),
                     decoration: const InputDecoration(border: OutlineInputBorder()),
                   ),
                   actions: [
                     TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
                     ElevatedButton(
+                      style: ElevatedButton.styleFrom(backgroundColor: neonLime, foregroundColor: Colors.black),
                       onPressed: () {
                         try {
-                          final decoded = jsonDecode(jsonCtrl.text) as List;
-                          final loaded = decoded
+                          final list = (jsonDecode(ctrl.text) as List)
                               .map((e) => StockPick.fromJson(Map<String, dynamic>.from(e as Map)))
                               .toList();
-                          setState(() => picks = loaded);
+                          setState(() {
+                            picks = list;
+                            selectedStockIndex = 0;
+                          });
                           Navigator.pop(ctx);
                         } catch (_) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Invalid JSON format')),
+                            const SnackBar(content: Text('Invalid JSON')),
                           );
                         }
                       },
-                      child: const Text('Load List'),
+                      child: const Text('Load'),
                     ),
                   ],
                 ),
@@ -390,281 +384,484 @@ jobs:
 
             @override
             Widget build(BuildContext context) {
-              final items = filteredPicks;
               return Scaffold(
-                appBar: AppBar(
-                  backgroundColor: const Color(0xFF030712),
-                  title: Row(
+                backgroundColor: darkBg,
+                body: SafeArea(
+                  child: IndexedStack(
+                    index: navIndex,
                     children: [
-                      AnimatedBuilder(
+                      _buildScannerTab(),
+                      _buildChartTab(),
+                      _buildProfileTab(),
+                    ],
+                  ),
+                ),
+                floatingActionButton: navIndex == 0
+                    ? AnimatedBuilder(
                         animation: _glowCtrl,
-                        builder: (context, _) {
-                          final pulse = 0.4 + 0.6 * _glowCtrl.value;
+                        builder: (context, child) {
+                          final g = _glowCtrl.value;
                           return Container(
-                            width: 10,
-                            height: 10,
-                            margin: const EdgeInsets.only(right: 8),
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: const Color(0xFF22C55E),
                               boxShadow: [
                                 BoxShadow(
-                                  color: const Color(0xFF22C55E).withOpacity(pulse),
-                                  blurRadius: 10 * pulse,
-                                  spreadRadius: 2 * pulse,
+                                  color: neonLime.withOpacity(0.35 + 0.4 * g),
+                                  blurRadius: 14 + 8 * g,
+                                  spreadRadius: 1 + 2 * g,
                                 ),
                               ],
                             ),
+                            child: child,
                           );
                         },
-                      ),
-                      const Text(
-                        '9:30 VFX Scanner',
-                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                      ),
+                        child: FloatingActionButton(
+                          backgroundColor: neonLime,
+                          foregroundColor: Colors.black,
+                          onPressed: _openAddDialog,
+                          child: const Icon(Icons.add),
+                        ),
+                      )
+                    : null,
+                bottomNavigationBar: Container(
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF0A0C0A),
+                    border: Border(top: BorderSide(color: Color(0xFF1F241F))),
+                  ),
+                  child: BottomNavigationBar(
+                    currentIndex: navIndex,
+                    backgroundColor: Colors.transparent,
+                    selectedItemColor: neonLimeBright,
+                    unselectedItemColor: Colors.white54,
+                    onTap: (i) => setState(() => navIndex = i),
+                    items: const [
+                      BottomNavigationBarItem(icon: Icon(Icons.bolt), label: '9:30 List'),
+                      BottomNavigationBarItem(icon: Icon(Icons.candlestick_chart), label: 'Chart'),
+                      BottomNavigationBarItem(icon: Icon(Icons.tune), label: 'Desk'),
                     ],
                   ),
-                  actions: [
-                    IconButton(
-                      icon: const Icon(Icons.sync),
-                      tooltip: 'Auto Refresh Settings',
-                      onPressed: _openAutoRefreshSettings,
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.data_object),
-                      tooltip: 'Import JSON',
-                      onPressed: _openJsonImportDialog,
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.delete_sweep),
-                      tooltip: 'Clear All',
-                      onPressed: () => setState(() => picks.clear()),
-                    ),
-                  ],
                 ),
-                floatingActionButton: AnimatedBuilder(
-                  animation: _glowCtrl,
-                  builder: (context, child) {
-                    final g = _glowCtrl.value;
-                    return Container(
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFF22C55E).withOpacity(0.35 + 0.45 * g),
-                            blurRadius: 14 + 8 * g,
-                            spreadRadius: 1 + 2 * g,
-                          ),
-                        ],
-                      ),
-                      child: child,
-                    );
-                  },
-                  child: FloatingActionButton(
-                    backgroundColor: const Color(0xFF22C55E),
-                    foregroundColor: const Color(0xFF022C22),
-                    onPressed: _openAddStockDialog,
-                    child: const Icon(Icons.add),
+              );
+            }
+
+            Widget _buildScannerTab() {
+              final items = filteredPicks;
+              return Column(
+                children: [
+                  Container(
+                    margin: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: neonLime,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '9:15–9:25 Top Watchlist',
+                              style: TextStyle(
+                                color: Colors.black,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              autoRefresh ? 'Auto Sync: ${refreshSeconds}s ($lastSyncTime)' : 'Auto Sync: OFF',
+                              style: const TextStyle(color: Color(0xFF1A2E05), fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                        Row(
+                          children: [
+                            _limeCircleBtn(Icons.data_object, _openJsonDialog),
+                            const SizedBox(width: 8),
+                            _limeCircleBtn(Icons.candlestick_chart, () => setState(() => navIndex = 1)),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                body: Column(
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(
+                      children: [
+                        _filterPill('முக்கியமானவை', 'ALL'),
+                        const SizedBox(width: 8),
+                        _filterPill('9:15–9:25 Move', 'MOVE'),
+                        const SizedBox(width: 8),
+                        _filterPill('MC Trending', 'MC'),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: items.isEmpty
+                        ? const Center(child: Text('No stocks in filter', style: TextStyle(color: Colors.white54)))
+                        : ListView.builder(
+                            padding: const EdgeInsets.fromLTRB(12, 6, 12, 84),
+                            itemCount: items.length,
+                            itemBuilder: (context, index) {
+                              final s = items[index];
+                              final glowCol = s.isTopMove ? neonLime : const Color(0xFFFACC15);
+                              return AnimatedBuilder(
+                                animation: _glowCtrl,
+                                builder: (context, child) {
+                                  final pulse = 0.5 + 0.5 * sin((_glowCtrl.value + index * 0.3) * pi);
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 12),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(16),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: glowCol.withOpacity(0.12 + 0.22 * pulse),
+                                          blurRadius: 10 + 8 * pulse,
+                                          spreadRadius: 0.5 + pulse,
+                                        ),
+                                      ],
+                                    ),
+                                    child: child,
+                                  );
+                                },
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: () {
+                                    final realIdx = picks.indexOf(s);
+                                    if (realIdx >= 0) {
+                                      setState(() {
+                                        selectedStockIndex = realIdx;
+                                        navIndex = 1;
+                                      });
+                                    }
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: cardSurface,
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(color: glowCol.withOpacity(0.55)),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(s.symbol, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                                                Text(s.subtitle, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                                              ],
+                                            ),
+                                            Column(
+                                              crossAxisAlignment: CrossAxisAlignment.end,
+                                              children: [
+                                                Text(s.ltp, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                                                Text(s.change, style: const TextStyle(fontSize: 12, color: neonLimeBright, fontWeight: FontWeight.w700)),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Wrap(
+                                          spacing: 6,
+                                          children: [
+                                            if (s.isMcTrending) _tag('MC Trending', const Color(0xFF3F2E05), const Color(0xFFFACC15)),
+                                            if (s.isTopMove) _tag('9:15–9:25 Top', const Color(0xFF1A2E05), neonLimeBright),
+                                            _tag('Vol ${s.volumeRatio}', const Color(0xFF1F241F), Colors.white70),
+                                          ],
+                                        ),
+                                        const Divider(height: 18, color: Color(0xFF232923)),
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            _lvl('Entry', s.entry, Colors.white),
+                                            _lvl('SL', s.stopLoss, const Color(0xFFF87171)),
+                                            _lvl('Target', s.target, neonLimeBright),
+                                            const Icon(Icons.show_chart, color: neonLime, size: 22),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              );
+            }
+
+            Widget _buildChartTab() {
+              if (picks.isEmpty) {
+                return const Center(child: Text('Add a stock to view chart', style: TextStyle(color: Colors.white54)));
+              }
+              final idx = selectedStockIndex.clamp(0, picks.length - 1);
+              final s = picks[idx];
+              return Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: List.generate(picks.length, (i) {
+                          final active = i == idx;
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(picks[i].symbol),
+                              selected: active,
+                              selectedColor: neonLime,
+                              labelStyle: TextStyle(
+                                color: active ? Colors.black : Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
+                              onSelected: (_) => setState(() => selectedStockIndex = i),
+                            ),
+                          );
+                        }),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      color: const Color(0xFF0B1220),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: cardSurface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFF232923)),
+                      ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            _isMorningScanWindow
-                                ? 'LIVE 9:15–9:25 WINDOW ACTIVE'
-                                : '9:15–9:25 Scanner Ready',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF4ADE80),
-                            ),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(s.symbol, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                              Text(s.reason, style: const TextStyle(fontSize: 12, color: Colors.white60)),
+                            ],
                           ),
-                          Text(
-                            autoRefresh
-                                ? 'Auto: ${refreshSeconds}s ($lastSyncTime)'
-                                : 'Auto: OFF',
-                            style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(s.ltp, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: neonLimeBright)),
+                              Text('Entry ${s.entry} · SL ${s.stopLoss}', style: const TextStyle(fontSize: 11, color: Colors.white70)),
+                            ],
                           ),
                         ],
                       ),
                     ),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      child: Row(
-                        children: [
-                          _buildChip('முக்கியமானவை', 'ALL'),
-                          const SizedBox(width: 8),
-                          _buildChip('9:15–9:25 Move', 'MOVE'),
-                          const SizedBox(width: 8),
-                          _buildChip('MC Trending', 'MC'),
-                        ],
-                      ),
-                    ),
+                    const SizedBox(height: 12),
                     Expanded(
-                      child: items.isEmpty
-                          ? const Center(
-                              child: Text(
-                                '+ பட்டனைத் தொட்டு 9:15–9:25 ஸ்டாக்குகளைச் சேர்க்கவும்',
-                                style: TextStyle(color: Color(0xFF94A3B8)),
-                              ),
-                            )
-                          : ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(12, 4, 12, 84),
-                              itemCount: items.length,
-                              itemBuilder: (context, index) {
-                                final s = items[index];
-                                final glowColor = s.isTopMove
-                                    ? const Color(0xFF22C55E)
-                                    : const Color(0xFFF59E0B);
-
-                                return AnimatedBuilder(
-                                  animation: _glowCtrl,
-                                  builder: (context, child) {
-                                    final wave = 0.5 + 0.5 * sin((_glowCtrl.value + index * 0.25) * pi);
-                                    return Container(
-                                      margin: const EdgeInsets.only(bottom: 14),
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(14),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: glowColor.withOpacity(0.14 + 0.24 * wave),
-                                            blurRadius: 10 + 10 * wave,
-                                            spreadRadius: 0.5 + 1.5 * wave,
-                                          ),
-                                        ],
-                                      ),
-                                      child: child,
-                                    );
-                                  },
-                                  child: Card(
-                                    margin: EdgeInsets.zero,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(14),
-                                      side: BorderSide(
-                                        color: glowColor.withOpacity(0.55),
-                                        width: 1.2,
-                                      ),
-                                    ),
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(14),
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                            children: [
-                                              Text(
-                                                s.symbol,
-                                                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                                              ),
-                                              Text(
-                                                '${s.ltp} (${s.change})',
-                                                style: const TextStyle(
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: Color(0xFF4ADE80),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 8),
-                                          Wrap(
-                                            spacing: 6,
-                                            runSpacing: 6,
-                                            children: [
-                                              if (s.isMcTrending)
-                                                _badge('MC Trending', const Color(0xFF713F12), const Color(0xFFFDE047)),
-                                              if (s.isTopMove)
-                                                _badge('9:15–9:25 Top', const Color(0xFF064E3B), const Color(0xFF6EE7B7)),
-                                              _badge('Vol ${s.volumeRatio}', const Color(0xFF1F2937), Colors.white70),
-                                            ],
-                                          ),
-                                          const Divider(height: 20, color: Color(0xFF1F2937)),
-                                          Row(
-                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                            children: [
-                                              _metric('9:30 Entry', s.entry, Colors.white),
-                                              _metric('Stop Loss', s.stopLoss, const Color(0xFFF87171)),
-                                              _metric('Target', s.target, const Color(0xFF4ADE80)),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 12),
-                                          Row(
-                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  s.reason,
-                                                  style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-                                                ),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              ElevatedButton(
-                                                style: ElevatedButton.styleFrom(
-                                                  backgroundColor: const Color(0xFF22C55E),
-                                                  foregroundColor: const Color(0xFF022C22),
-                                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                                ),
-                                                onPressed: () {
-                                                  ScaffoldMessenger.of(context).showSnackBar(
-                                                    SnackBar(
-                                                      content: Text('${s.symbol} | Entry: ${s.entry} | SL: ${s.stopLoss}'),
-                                                    ),
-                                                  );
-                                                },
-                                                child: const Text('9:30 Ready', style: TextStyle(fontWeight: FontWeight.bold)),
-                                              ),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0A0D0B),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0xFF1F2922)),
+                        ),
+                        child: CustomPaint(
+                          painter: CandleVolumePainter(candles: s.candles),
+                        ),
+                      ),
                     ),
                   ],
                 ),
               );
             }
 
-            Widget _buildChip(String label, String mode) {
-              final selected = filterMode == mode;
+            Widget _buildProfileTab() {
+              return ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: neonLime,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: const Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('9:30 Momentum Desk', style: TextStyle(color: Colors.black, fontSize: 20, fontWeight: FontWeight.w800)),
+                        SizedBox(height: 4),
+                        Text('9:15–9:25 Filter · MC Trending · Intraday', style: TextStyle(color: Color(0xFF1A2E05), fontSize: 12, fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text('Shortcuts', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  GridView.count(
+                    crossAxisCount: 2,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
+                    childAspectRatio: 1.5,
+                    children: [
+                      _shortcutTile('Add Stock', Icons.add_circle_outline, _openAddDialog),
+                      _shortcutTile('JSON Import', Icons.code, _openJsonDialog),
+                      _shortcutTile(
+                        autoRefresh ? 'Auto: ${refreshSeconds}s ON' : 'Auto: OFF',
+                        Icons.sync,
+                        () {
+                          setState(() => autoRefresh = !autoRefresh);
+                          _startTimer();
+                        },
+                      ),
+                      _shortcutTile('Clear List', Icons.delete_outline, () => setState(() => picks.clear())),
+                    ],
+                  ),
+                ],
+              );
+            }
+
+            Widget _shortcutTile(String title, IconData icon, VoidCallback onTap) {
+              return InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: onTap,
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: cardSurface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: const Color(0xFF232923)),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(icon, color: neonLime, size: 26),
+                      const SizedBox(height: 6),
+                      Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            Widget _limeCircleBtn(IconData icon, VoidCallback onTap) {
+              return InkWell(
+                onTap: onTap,
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.black),
+                  child: Icon(icon, color: neonLimeBright, size: 18),
+                ),
+              );
+            }
+
+            Widget _filterPill(String label, String mode) {
+              final sel = filterMode == mode;
               return ChoiceChip(
-                label: Text(label, style: const TextStyle(fontSize: 12)),
-                selected: selected,
-                selectedColor: const Color(0xFF0284C7),
+                label: Text(label, style: TextStyle(fontSize: 12, color: sel ? Colors.black : Colors.white)),
+                selected: sel,
+                selectedColor: neonLime,
+                backgroundColor: cardSurface,
                 onSelected: (_) => setState(() => filterMode = mode),
               );
             }
 
-            Widget _badge(String text, Color bg, Color fg) {
+            Widget _tag(String text, Color bg, Color fg) {
               return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
                 child: Text(text, style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w600)),
               );
             }
 
-            Widget _metric(String label, String value, Color color) {
+            Widget _lvl(String label, String val, Color col) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8))),
-                  const SizedBox(height: 2),
-                  Text(value, style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color)),
+                  Text(label, style: const TextStyle(fontSize: 10, color: Colors.white54)),
+                  Text(val, style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: col)),
                 ],
               );
             }
+          }
+
+          class CandleVolumePainter extends CustomPainter {
+            final List<CandlePoint> candles;
+            CandleVolumePainter({required this.candles});
+
+            @override
+            void paint(Canvas canvas, Size size) {
+              if (candles.isEmpty) return;
+              final chartH = size.height * 0.74;
+              final volTop = size.height * 0.78;
+              final volH = size.height * 0.20;
+
+              double minP = candles.first.low;
+              double maxP = candles.first.high;
+              double maxV = 1;
+              for (final c in candles) {
+                if (c.low < minP) minP = c.low;
+                if (c.high > maxP) maxP = c.high;
+                if (c.volume > maxV) maxV = c.volume;
+              }
+              if (maxP == minP) maxP = minP + 1;
+
+              double yForPrice(double p) =>
+                  chartH - ((p - minP) / (maxP - minP)) * (chartH - 16) - 8;
+
+              final stepW = size.width / candles.length;
+              final candleW = max(3.0, stepW * 0.56);
+              final maPath = Path();
+
+              for (int i = 0; i < candles.length; i++) {
+                final c = candles[i];
+                final cx = i * stepW + stepW / 2;
+                final bullish = c.close >= c.open;
+                final col = bullish ? const Color(0xFF22C55E) : const Color(0xFFEF4444);
+
+                canvas.drawLine(
+                  Offset(cx, yForPrice(c.high)),
+                  Offset(cx, yForPrice(c.low)),
+                  Paint()..color = col..strokeWidth = 1.4,
+                );
+
+                final topY = yForPrice(max(c.open, c.close));
+                final botY = yForPrice(min(c.open, c.close));
+                canvas.drawRect(
+                  Rect.fromLTRB(cx - candleW / 2, topY, cx + candleW / 2, max(topY + 2, botY)),
+                  Paint()..color = col,
+                );
+
+                final barH = (c.volume / maxV) * volH;
+                canvas.drawRect(
+                  Rect.fromLTRB(cx - candleW / 2, volTop + volH - barH, cx + candleW / 2, volTop + volH),
+                  Paint()..color = col.withOpacity(0.55),
+                );
+
+                final maVal = (c.open + c.close) / 2;
+                final maY = yForPrice(maVal);
+                if (i == 0) {
+                  maPath.moveTo(cx, maY);
+                } else {
+                  maPath.lineTo(cx, maY);
+                }
+              }
+
+              canvas.drawPath(
+                maPath,
+                Paint()
+                  ..color = const Color(0xFFBEF264)
+                  ..style = PaintingStyle.stroke
+                  ..strokeWidth = 1.8,
+              );
+            }
+
+            @override
+            bool shouldRepaint(covariant CandleVolumePainter oldDelegate) => true;
           }
           EOF
       - run: flutter pub get
