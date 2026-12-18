@@ -1,312 +1,58 @@
-import 'dart:async';
-import 'dart:convert';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
-import 'package:webview_flutter/webview_flutter.dart';
+name: Build Release APK
 
-// உங்கள் Python/FastAPI Proxy அல்லது SmartAPI backend URL-ஐ இங்கே போடுங்கள்
-const String kLiveFeedUrl = 'https://YOUR_BACKEND_URL/api/momentum';
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  runApp(const MomentumRadarApp());
-}
+permissions:
+  contents: read
 
-class MomentumRadarApp extends StatelessWidget {
-  const MomentumRadarApp({super.key});
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
 
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'Momentum Radar',
-      theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF070B14),
-        cardColor: const Color(0xFF101829),
-      ),
-      home: const RadarHomeScreen(),
-    );
-  }
-}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
 
-class StockData {
-  final String symbol;
-  final String name;
-  final double ltp;
-  final double changePct;
-  final String source;
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-  const StockData({
-    required this.symbol,
-    required this.name,
-    required this.ltp,
-    required this.changePct,
-    required this.source,
-  });
+      - name: Validate Flutter project
+        run: |
+          test -f pubspec.yaml
+          test -f lib/main.dart
 
-  factory StockData.fromJson(Map<String, dynamic> json) {
-    return StockData(
-      symbol: (json['symbol'] ?? 'NSE').toString(),
-      name: (json['name'] ?? json['symbol'] ?? '').toString(),
-      ltp: (json['ltp'] ?? json['price'] ?? 0).toDouble(),
-      changePct: (json['changePct'] ?? json['changePercent'] ?? 0).toDouble(),
-      source: (json['source'] ?? 'LIVE').toString(),
-    );
-  }
-}
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
 
-class RadarHomeScreen extends StatefulWidget {
-  const RadarHomeScreen({super.key});
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.24.5"
+          channel: "stable"
+          cache: true
 
-  @override
-  State<RadarHomeScreen> createState() => _RadarHomeScreenState();
-}
+      - name: Install dependencies
+        run: flutter pub get
 
-class _RadarHomeScreenState extends State<RadarHomeScreen> {
-  final PageController _pageController = PageController(viewportFraction: 0.9);
-  late final WebViewController _webController;
+      - name: Analyze code
+        run: flutter analyze
 
-  List<StockData> _stocks = const [
-    StockData(symbol: 'HDFCLIFE', name: 'HDFC Life', ltp: 724.50, changePct: 2.15, source: 'NSE'),
-    StockData(symbol: 'ICICIBANK', name: 'ICICI Bank', ltp: 1298.20, changePct: 1.64, source: 'Moneycontrol'),
-    StockData(symbol: 'RELIANCE', name: 'Reliance', ltp: 2945.10, changePct: 1.12, source: 'NSE'),
-  ];
+      - name: Build Release APK
+        run: flutter build apk --release --no-tree-shake-icons
 
-  int _activeIndex = 0;
-  bool _soundOn = true;
-  bool _autoSlide = true;
-  bool _isFetching = false;
-  String _statusText = 'Waiting for feed...';
-  Timer? _fetchTimer;
-  Timer? _slideTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _webController = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(const Color(0xFF070B14));
-
-    _loadChart(_stocks.first.symbol);
-    _fetchLiveStocks();
-
-    _fetchTimer = Timer.periodic(const Duration(seconds: 15), (_) => _fetchLiveStocks());
-    _slideTimer = Timer.periodic(const Duration(seconds: 7), (_) {
-      if (!_autoSlide || _stocks.length <= 1 || !_pageController.hasClients) return;
-      final next = (_activeIndex + 1) % _stocks.length;
-      _pageController.animateToPage(
-        next,
-        duration: const Duration(milliseconds: 600),
-        curve: Curves.easeInOutCubic,
-      );
-    });
-  }
-
-  void _loadChart(String symbol) {
-    final html = '''
-<!DOCTYPE html>
-<html>
-<head>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <style>html,body,#tv{margin:0;padding:0;width:100%;height:100%;background:#070B14;overflow:hidden;}</style>
-</head>
-<body>
-  <div id="tv"></div>
-  <script src="https://s3.tradingview.com/tv.js"></script>
-  <script>
-    new TradingView.widget({
-      autosize: true,
-      symbol: "NSE:$symbol",
-      interval: "5",
-      timezone: "Asia/Kolkata",
-      theme: "dark",
-      style: "1",
-      hide_top_toolbar: true,
-      save_image: false,
-      container_id: "tv"
-    });
-  </script>
-</body>
-</html>
-''';
-    _webController.loadHtmlString(html);
-  }
-
-  Future<void> _fetchLiveStocks() async {
-    if (_isFetching || kLiveFeedUrl.contains('YOUR_BACKEND_URL')) {
-      if (mounted) {
-        setState(() => _statusText = 'Set Backend URL for NSE/MC live feed');
-      }
-      return;
-    }
-
-    setState(() => _isFetching = true);
-    try {
-      final res = await http.get(Uri.parse(kLiveFeedUrl)).timeout(const Duration(seconds: 6));
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        final List rawList = decoded is List ? decoded : (decoded['data'] ?? []);
-        final parsed = rawList.map((e) => StockData.fromJson(Map<String, dynamic>.from(e))).toList();
-
-        if (parsed.isNotEmpty && mounted) {
-          final leaderChanged = parsed.first.symbol != _stocks.first.symbol;
-          setState(() {
-            _stocks = parsed;
-            if (_activeIndex >= _stocks.length) _activeIndex = 0;
-            _statusText = 'LIVE • ${TimeOfDay.now().format(context)}';
-          });
-          if (leaderChanged && _soundOn) {
-            SystemSound.alert.play();
-            HapticFeedback.mediumImpact();
-          }
-        }
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() => _statusText = 'Feed timeout • Showing last snapshot');
-      }
-    } finally {
-      if (mounted) setState(() => _isFetching = false);
-    }
-  }
-
-  @override
-  void dispose() {
-    _fetchTimer?.cancel();
-    _slideTimer?.cancel();
-    _pageController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final current = _stocks[_activeIndex];
-
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'PULSE SCANNER',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: 1.4, color: Color(0xFF38BDF8)),
-            ),
-            Text(_statusText, style: const TextStyle(fontSize: 11, color: Colors.white54)),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Auto Slide',
-            icon: Icon(_autoSlide ? Icons.play_circle_fill : Icons.pause_circle_filled, color: const Color(0xFF38BDF8)),
-            onPressed: () => setState(() => _autoSlide = !_autoSlide),
-          ),
-          IconButton(
-            tooltip: 'Sound Alert',
-            icon: Icon(_soundOn ? Icons.volume_up : Icons.volume_off, color: _soundOn ? const Color(0xFF22C55E) : Colors.white38),
-            onPressed: () => setState(() => _soundOn = !_soundOn),
-          ),
-          IconButton(
-            tooltip: 'Refresh',
-            icon: _isFetching
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.sync),
-            onPressed: _fetchLiveStocks,
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          SizedBox(
-            height: 156,
-            child: PageView.builder(
-              controller: _pageController,
-              itemCount: _stocks.length,
-              onPageChanged: (i) {
-                setState(() => _activeIndex = i);
-                _loadChart(_stocks[i].symbol);
-              },
-              itemBuilder: (context, i) {
-                final item = _stocks[i];
-                final pos = item.changePct >= 0;
-                final color = pos ? const Color(0xFF22C55E) : const Color(0xFFEF4444);
-
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 300),
-                  margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(20),
-                    gradient: LinearGradient(
-                      colors: [const Color(0xFF111C33), color.withOpacity(0.14)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    border: Border.all(color: color.withOpacity(0.6), width: 1.4),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(item.source.toUpperCase(), style: const TextStyle(fontSize: 10, color: Color(0xFF38BDF8), fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 6),
-                          Text(item.symbol, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
-                          Text(item.name, style: const TextStyle(fontSize: 12, color: Colors.white60)),
-                        ],
-                      ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text('₹${item.ltp.toStringAsFixed(2)}', style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: color.withOpacity(0.2),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              '${pos ? '+' : ''}${item.changePct.toStringAsFixed(2)}%',
-                              style: TextStyle(color: color, fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('5m CANDLESTICK • ${current.symbol}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: Colors.white70)),
-                const Text('TradingView', style: TextStyle(fontSize: 11, color: Color(0xFF38BDF8))),
-              ],
-            ),
-          ),
-          Expanded(
-            child: Container(
-              margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: Colors.white12),
-              ),
-              clipBehavior: Clip.hardEdge,
-              child: WebViewWidget(controller: _webController),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: momentum-radar-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
