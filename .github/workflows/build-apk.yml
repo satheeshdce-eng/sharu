@@ -1,1138 +1,312 @@
-name: Build Release APK
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:webview_flutter/webview_flutter.dart';
 
-on:
-  workflow_dispatch:
-  push:
-    branches: [ main ]
+// உங்கள் Python/FastAPI Proxy அல்லது SmartAPI backend URL-ஐ இங்கே போடுங்கள்
+const String kLiveFeedUrl = 'https://YOUR_BACKEND_URL/api/momentum';
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.24.5'
-          channel: 'stable'
-      - run: flutter create --project-name morning_scanner --platforms android .
-      - run: |
-          JAVA17_HOME=$(dirname $(dirname $(readlink -f $(which javac))))
-          echo "org.gradle.java.home=$JAVA17_HOME" >> android/gradle.properties
-          echo "org.gradle.jvmargs=-Xmx2048m" >> android/gradle.properties
-      - run: |
-          cat << 'EOF' > lib/main.dart
-          import 'dart:async';
-          import 'dart:convert';
-          import 'dart:math';
-          import 'package:flutter/material.dart';
-          import 'package:flutter/services.dart';
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const MomentumRadarApp());
+}
 
-          void main() {
-            runApp(const NeonScannerApp());
+class MomentumRadarApp extends StatelessWidget {
+  const MomentumRadarApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Momentum Radar',
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: const Color(0xFF070B14),
+        cardColor: const Color(0xFF101829),
+      ),
+      home: const RadarHomeScreen(),
+    );
+  }
+}
+
+class StockData {
+  final String symbol;
+  final String name;
+  final double ltp;
+  final double changePct;
+  final String source;
+
+  const StockData({
+    required this.symbol,
+    required this.name,
+    required this.ltp,
+    required this.changePct,
+    required this.source,
+  });
+
+  factory StockData.fromJson(Map<String, dynamic> json) {
+    return StockData(
+      symbol: (json['symbol'] ?? 'NSE').toString(),
+      name: (json['name'] ?? json['symbol'] ?? '').toString(),
+      ltp: (json['ltp'] ?? json['price'] ?? 0).toDouble(),
+      changePct: (json['changePct'] ?? json['changePercent'] ?? 0).toDouble(),
+      source: (json['source'] ?? 'LIVE').toString(),
+    );
+  }
+}
+
+class RadarHomeScreen extends StatefulWidget {
+  const RadarHomeScreen({super.key});
+
+  @override
+  State<RadarHomeScreen> createState() => _RadarHomeScreenState();
+}
+
+class _RadarHomeScreenState extends State<RadarHomeScreen> {
+  final PageController _pageController = PageController(viewportFraction: 0.9);
+  late final WebViewController _webController;
+
+  List<StockData> _stocks = const [
+    StockData(symbol: 'HDFCLIFE', name: 'HDFC Life', ltp: 724.50, changePct: 2.15, source: 'NSE'),
+    StockData(symbol: 'ICICIBANK', name: 'ICICI Bank', ltp: 1298.20, changePct: 1.64, source: 'Moneycontrol'),
+    StockData(symbol: 'RELIANCE', name: 'Reliance', ltp: 2945.10, changePct: 1.12, source: 'NSE'),
+  ];
+
+  int _activeIndex = 0;
+  bool _soundOn = true;
+  bool _autoSlide = true;
+  bool _isFetching = false;
+  String _statusText = 'Waiting for feed...';
+  Timer? _fetchTimer;
+  Timer? _slideTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _webController = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(const Color(0xFF070B14));
+
+    _loadChart(_stocks.first.symbol);
+    _fetchLiveStocks();
+
+    _fetchTimer = Timer.periodic(const Duration(seconds: 15), (_) => _fetchLiveStocks());
+    _slideTimer = Timer.periodic(const Duration(seconds: 7), (_) {
+      if (!_autoSlide || _stocks.length <= 1 || !_pageController.hasClients) return;
+      final next = (_activeIndex + 1) % _stocks.length;
+      _pageController.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 600),
+        curve: Curves.easeInOutCubic,
+      );
+    });
+  }
+
+  void _loadChart(String symbol) {
+    final html = '''
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>html,body,#tv{margin:0;padding:0;width:100%;height:100%;background:#070B14;overflow:hidden;}</style>
+</head>
+<body>
+  <div id="tv"></div>
+  <script src="https://s3.tradingview.com/tv.js"></script>
+  <script>
+    new TradingView.widget({
+      autosize: true,
+      symbol: "NSE:$symbol",
+      interval: "5",
+      timezone: "Asia/Kolkata",
+      theme: "dark",
+      style: "1",
+      hide_top_toolbar: true,
+      save_image: false,
+      container_id: "tv"
+    });
+  </script>
+</body>
+</html>
+''';
+    _webController.loadHtmlString(html);
+  }
+
+  Future<void> _fetchLiveStocks() async {
+    if (_isFetching || kLiveFeedUrl.contains('YOUR_BACKEND_URL')) {
+      if (mounted) {
+        setState(() => _statusText = 'Set Backend URL for NSE/MC live feed');
+      }
+      return;
+    }
+
+    setState(() => _isFetching = true);
+    try {
+      final res = await http.get(Uri.parse(kLiveFeedUrl)).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        final List rawList = decoded is List ? decoded : (decoded['data'] ?? []);
+        final parsed = rawList.map((e) => StockData.fromJson(Map<String, dynamic>.from(e))).toList();
+
+        if (parsed.isNotEmpty && mounted) {
+          final leaderChanged = parsed.first.symbol != _stocks.first.symbol;
+          setState(() {
+            _stocks = parsed;
+            if (_activeIndex >= _stocks.length) _activeIndex = 0;
+            _statusText = 'LIVE • ${TimeOfDay.now().format(context)}';
+          });
+          if (leaderChanged && _soundOn) {
+            SystemSound.alert.play();
+            HapticFeedback.mediumImpact();
           }
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _statusText = 'Feed timeout • Showing last snapshot');
+      }
+    } finally {
+      if (mounted) setState(() => _isFetching = false);
+    }
+  }
 
-          class NeonScannerApp extends StatelessWidget {
-            const NeonScannerApp({super.key});
+  @override
+  void dispose() {
+    _fetchTimer?.cancel();
+    _slideTimer?.cancel();
+    _pageController.dispose();
+    super.dispose();
+  }
 
-            @override
-            Widget build(BuildContext context) {
-              return MaterialApp(
-                title: '9:30 Neon Pro',
-                debugShowCheckedModeBanner: false,
-                theme: ThemeData.dark().copyWith(
-                  scaffoldBackgroundColor: const Color(0xFF050608),
-                  cardColor: const Color(0xFF101318),
-                ),
-                home: const NeonHomeShell(),
-              );
-            }
-          }
+  @override
+  Widget build(BuildContext context) {
+    final current = _stocks[_activeIndex];
 
-          class CandlePoint {
-            final double open;
-            final double high;
-            final double low;
-            final double close;
-            final double volume;
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'PULSE SCANNER',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: 1.4, color: Color(0xFF38BDF8)),
+            ),
+            Text(_statusText, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Auto Slide',
+            icon: Icon(_autoSlide ? Icons.play_circle_fill : Icons.pause_circle_filled, color: const Color(0xFF38BDF8)),
+            onPressed: () => setState(() => _autoSlide = !_autoSlide),
+          ),
+          IconButton(
+            tooltip: 'Sound Alert',
+            icon: Icon(_soundOn ? Icons.volume_up : Icons.volume_off, color: _soundOn ? const Color(0xFF22C55E) : Colors.white38),
+            onPressed: () => setState(() => _soundOn = !_soundOn),
+          ),
+          IconButton(
+            tooltip: 'Refresh',
+            icon: _isFetching
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.sync),
+            onPressed: _fetchLiveStocks,
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          SizedBox(
+            height: 156,
+            child: PageView.builder(
+              controller: _pageController,
+              itemCount: _stocks.length,
+              onPageChanged: (i) {
+                setState(() => _activeIndex = i);
+                _loadChart(_stocks[i].symbol);
+              },
+              itemBuilder: (context, i) {
+                final item = _stocks[i];
+                final pos = item.changePct >= 0;
+                final color = pos ? const Color(0xFF22C55E) : const Color(0xFFEF4444);
 
-            const CandlePoint({
-              required this.open,
-              required this.high,
-              required this.low,
-              required this.close,
-              required this.volume,
-            });
-          }
-
-          class StockPick {
-            final String symbol;
-            final String subtitle;
-            final double ltpNum;
-            final String ltp;
-            final String change;
-            final String volumeRatio;
-            final String entry;
-            final String stopLoss;
-            final String target;
-            final bool isMcTrending;
-            final bool isTopMove;
-            final String reason;
-            final List<CandlePoint> candles;
-
-            const StockPick({
-              required this.symbol,
-              required this.subtitle,
-              required this.ltpNum,
-              required this.ltp,
-              required this.change,
-              required this.volumeRatio,
-              required this.entry,
-              required this.stopLoss,
-              required this.target,
-              required this.isMcTrending,
-              required this.isTopMove,
-              required this.reason,
-              required this.candles,
-            });
-
-            StockPick copyWith({
-              double? ltpNum,
-              String? ltp,
-              String? change,
-              List<CandlePoint>? candles,
-            }) {
-              return StockPick(
-                symbol: symbol,
-                subtitle: subtitle,
-                ltpNum: ltpNum ?? this.ltpNum,
-                ltp: ltp ?? this.ltp,
-                change: change ?? this.change,
-                volumeRatio: volumeRatio,
-                entry: entry,
-                stopLoss: stopLoss,
-                target: target,
-                isMcTrending: isMcTrending,
-                isTopMove: isTopMove,
-                reason: reason,
-                candles: candles ?? this.candles,
-              );
-            }
-
-            factory StockPick.fromJson(Map<String, dynamic> j) {
-              final rawLtp = (j['ltp'] ?? '₹1,000.00').toString();
-              final parsed = double.tryParse(rawLtp.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 1000.0;
-              final sym = (j['symbol'] ?? 'STOCK').toString().toUpperCase();
-              return StockPick(
-                symbol: sym,
-                subtitle: (j['subtitle'] ?? '$sym · 9:15–9:25 Live').toString(),
-                ltpNum: parsed,
-                ltp: rawLtp.startsWith('₹') ? rawLtp : '₹$rawLtp',
-                change: (j['change'] ?? '+2.45%').toString(),
-                volumeRatio: (j['volumeRatio'] ?? '2.5x Avg').toString(),
-                entry: (j['entry'] ?? rawLtp).toString(),
-                stopLoss: (j['stopLoss'] ?? '₹980').toString(),
-                target: (j['target'] ?? '₹1,030').toString(),
-                isMcTrending: j['isMcTrending'] == true,
-                isTopMove: j['isTopMove'] != false,
-                reason: (j['reason'] ?? '9:15–9:25 Top Move').toString(),
-                candles: _generateCandles(parsed, 20),
-              );
-            }
-          }
-
-          String _fmtPrice(double v) {
-            final fixed = v.toStringAsFixed(2);
-            final parts = fixed.split('.');
-            final intPart = parts[0].replaceAllMapped(
-              RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-              (m) => '${m[1]},',
-            );
-            return '₹$intPart.${parts[1]}';
-          }
-
-          List<CandlePoint> _generateCandles(double base, int count) {
-            final rnd = Random(base.toInt() + 29);
-            double cur = base * 0.984;
-            final list = <CandlePoint>[];
-            for (int i = 0; i < count; i++) {
-              final step = (rnd.nextDouble() - 0.42) * (base * 0.006);
-              final open = cur;
-              final close = max(1.0, (i == count - 1) ? base : open + step);
-              final high = max(open, close) + rnd.nextDouble() * (base * 0.0038);
-              final low = max(1.0, min(open, close) - rnd.nextDouble() * (base * 0.0038));
-              final vol = 25 + rnd.nextDouble() * 75;
-              list.add(CandlePoint(open: open, high: high, low: low, close: close, volume: vol));
-              cur = close;
-            }
-            return list;
-          }
-
-          class NeonHomeShell extends StatefulWidget {
-            const NeonHomeShell({super.key});
-
-            @override
-            State<NeonHomeShell> createState() => _NeonHomeShellState();
-          }
-
-          class _NeonHomeShellState extends State<NeonHomeShell>
-              with TickerProviderStateMixin {
-            int navIndex = 0;
-            String filterMode = 'ALL';
-            bool autoRefresh = true;
-            bool soundEnabled = true;
-            int refreshSeconds = 30;
-            int countdown = 30;
-            String lastSyncTime = 'Live';
-            int selectedStockIndex = 0;
-            int refreshCycle = 0;
-            Timer? _timer;
-            late final AnimationController _glowCtrl;
-            late final AnimationController _slideCtrl;
-            late final AnimationController _flashCtrl;
-
-            static const Color neonLime = Color(0xFFA3E635);
-            static const Color neonLimeBright = Color(0xFFBEF264);
-            static const Color darkBg = Color(0xFF050608);
-            static const Color cardSurface = Color(0xFF101318);
-
-            List<StockPick> picks = [
-              StockPick(
-                symbol: 'TRENT',
-                subtitle: 'Trent Ltd · 9:15–9:25',
-                ltpNum: 7145.50,
-                ltp: '₹7,145.50',
-                change: '+3.42%',
-                volumeRatio: '2.8x Avg',
-                entry: '₹7,150',
-                stopLoss: '₹7,085',
-                target: '₹7,260',
-                isMcTrending: true,
-                isTopMove: true,
-                reason: 'MC Trending + 9:15–9:25 High Break',
-                candles: _generateCandles(7145.50, 20),
-              ),
-              StockPick(
-                symbol: 'HAL',
-                subtitle: 'Hindustan Aero · 9:15–9:25',
-                ltpNum: 4420.00,
-                ltp: '₹4,420.00',
-                change: '+2.90%',
-                volumeRatio: '3.1x Avg',
-                entry: '₹4,425',
-                stopLoss: '₹4,370',
-                target: '₹4,510',
-                isMcTrending: true,
-                isTopMove: true,
-                reason: 'MC Top Trending + Strong Volume',
-                candles: _generateCandles(4420.00, 20),
-              ),
-              StockPick(
-                symbol: 'ICICIBANK',
-                subtitle: 'ICICI Bank · Momentum',
-                ltpNum: 1298.20,
-                ltp: '₹1,298.20',
-                change: '+1.85%',
-                volumeRatio: '2.1x Avg',
-                entry: '₹1,300',
-                stopLoss: '₹1,289',
-                target: '₹1,318',
-                isMcTrending: false,
-                isTopMove: true,
-                reason: 'Top 9:15–9:25 Morning Momentum',
-                candles: _generateCandles(1298.20, 20),
-              ),
-            ];
-
-            @override
-            void initState() {
-              super.initState();
-              _glowCtrl = AnimationController(
-                vsync: this,
-                duration: const Duration(milliseconds: 1500),
-              )..repeat(reverse: true);
-
-              _slideCtrl = AnimationController(
-                vsync: this,
-                duration: const Duration(milliseconds: 750),
-              )..forward();
-
-              _flashCtrl = AnimationController(
-                vsync: this,
-                duration: const Duration(milliseconds: 650),
-              );
-
-              _startTimer();
-            }
-
-            void _playSound() {
-              if (!soundEnabled) return;
-              SystemSound.play(SystemSoundType.alert);
-            }
-
-            void _startTimer() {
-              _timer?.cancel();
-              countdown = refreshSeconds;
-              if (!autoRefresh) return;
-              _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-                if (!mounted) return;
-                if (countdown > 1) {
-                  setState(() => countdown--);
-                } else {
-                  setState(() => countdown = refreshSeconds);
-                  _runRefreshCycle();
-                }
-              });
-            }
-
-            void _runRefreshCycle() {
-              if (!mounted || picks.isEmpty) return;
-              final rnd = Random();
-              final now = TimeOfDay.now();
-              final hh = now.hour.toString().padLeft(2, '0');
-              final mm = now.minute.toString().padLeft(2, '0');
-
-              setState(() {
-                refreshCycle++;
-                lastSyncTime = '$hh:$mm';
-                picks = picks.map((s) {
-                  final deltaPct = (rnd.nextDouble() - 0.44) * 0.007;
-                  final nextPrice = max(1.0, s.ltpNum * (1 + deltaPct));
-                  final lastC = s.candles.last;
-                  final newC = CandlePoint(
-                    open: lastC.close,
-                    high: max(lastC.close, nextPrice) + rnd.nextDouble() * (nextPrice * 0.0022),
-                    low: max(1.0, min(lastC.close, nextPrice) - rnd.nextDouble() * (nextPrice * 0.0022)),
-                    close: nextPrice,
-                    volume: 30 + rnd.nextDouble() * 70,
-                  );
-                  final updatedCandles = [...s.candles.skip(1), newC];
-                  final sign = deltaPct >= 0 ? '+' : '';
-                  return s.copyWith(
-                    ltpNum: nextPrice,
-                    ltp: _fmtPrice(nextPrice),
-                    change: '$sign${(deltaPct * 100 + 2.2).toStringAsFixed(2)}%',
-                    candles: updatedCandles,
-                  );
-                }).toList();
-              });
-
-              _slideCtrl.forward(from: 0.0);
-              _flashCtrl.forward(from: 0.0);
-              _playSound();
-            }
-
-            @override
-            void dispose() {
-              _timer?.cancel();
-              _glowCtrl.dispose();
-              _slideCtrl.dispose();
-              _flashCtrl.dispose();
-              super.dispose();
-            }
-
-            List<StockPick> get filteredPicks {
-              if (filterMode == 'MC') {
-                return picks.where((s) => s.isMcTrending).toList();
-              } else if (filterMode == 'MOVE') {
-                return picks.where((s) => s.isTopMove).toList();
-              }
-              return picks;
-            }
-
-            void _openAddDialog() {
-              final symCtrl = TextEditingController();
-              final ltpCtrl = TextEditingController(text: '₹1,500.00');
-              final chgCtrl = TextEditingController(text: '+2.45%');
-              final volCtrl = TextEditingController(text: '2.6x Avg');
-              final entCtrl = TextEditingController(text: '₹1,505');
-              final slCtrl = TextEditingController(text: '₹1,490');
-              final tgtCtrl = TextEditingController(text: '₹1,535');
-              final rsnCtrl = TextEditingController(text: '9:15–9:25 Top Move + MC');
-              bool mc = true;
-              bool move = true;
-
-              showDialog(
-                context: context,
-                builder: (ctx) => StatefulBuilder(
-                  builder: (ctx, setDlg) => AlertDialog(
-                    backgroundColor: cardSurface,
-                    title: const Text('Add 9:15–9:25 Stock', style: TextStyle(fontSize: 16, color: neonLime)),
-                    content: SingleChildScrollView(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          TextField(controller: symCtrl, decoration: const InputDecoration(labelText: 'Symbol')),
-                          TextField(controller: ltpCtrl, decoration: const InputDecoration(labelText: 'LTP')),
-                          TextField(controller: chgCtrl, decoration: const InputDecoration(labelText: 'Change %')),
-                          TextField(controller: volCtrl, decoration: const InputDecoration(labelText: 'Volume')),
-                          TextField(controller: entCtrl, decoration: const InputDecoration(labelText: '9:30 Entry')),
-                          TextField(controller: slCtrl, decoration: const InputDecoration(labelText: 'Stop Loss')),
-                          TextField(controller: tgtCtrl, decoration: const InputDecoration(labelText: 'Target')),
-                          TextField(controller: rsnCtrl, decoration: const InputDecoration(labelText: 'Note')),
-                          CheckboxListTile(
-                            title: const Text('MC Trending', style: TextStyle(fontSize: 13)),
-                            activeColor: neonLime,
-                            checkColor: Colors.black,
-                            value: mc,
-                            onChanged: (v) => setDlg(() => mc = v ?? false),
-                          ),
-                          CheckboxListTile(
-                            title: const Text('9:15–9:25 Top Move', style: TextStyle(fontSize: 13)),
-                            activeColor: neonLime,
-                            checkColor: Colors.black,
-                            value: move,
-                            onChanged: (v) => setDlg(() => move = v ?? false),
-                          ),
-                        ],
-                      ),
-                    ),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(backgroundColor: neonLime, foregroundColor: Colors.black),
-                        onPressed: () {
-                          if (symCtrl.text.trim().isEmpty) return;
-                          final price = double.tryParse(ltpCtrl.text.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 1500.0;
-                          final sym = symCtrl.text.trim().toUpperCase();
-                          setState(() {
-                            picks.insert(
-                              0,
-                              StockPick(
-                                symbol: sym,
-                                subtitle: '$sym · 9:15–9:25 Scan',
-                                ltpNum: price,
-                                ltp: _fmtPrice(price),
-                                change: chgCtrl.text.trim(),
-                                volumeRatio: volCtrl.text.trim(),
-                                entry: entCtrl.text.trim(),
-                                stopLoss: slCtrl.text.trim(),
-                                target: tgtCtrl.text.trim(),
-                                isMcTrending: mc,
-                                isTopMove: move,
-                                reason: rsnCtrl.text.trim(),
-                                candles: _generateCandles(price, 20),
-                              ),
-                            );
-                            selectedStockIndex = 0;
-                          });
-                          _slideCtrl.forward(from: 0.0);
-                          _playSound();
-                          Navigator.pop(ctx);
-                        },
-                        child: const Text('Save'),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-
-            void _openJsonDialog() {
-              final ctrl = TextEditingController(
-                text: jsonEncode([
-                  {
-                    'symbol': 'RELIANCE',
-                    'ltp': '₹2,945.00',
-                    'change': '+2.35%',
-                    'volumeRatio': '2.7x Avg',
-                    'entry': '₹2,950',
-                    'stopLoss': '₹2,925',
-                    'target': '₹2,995',
-                    'isMcTrending': true,
-                    'isTopMove': true,
-                    'reason': 'MC Trending + 9:15–9:25 Breakout'
-                  }
-                ]),
-              );
-              showDialog(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  backgroundColor: cardSurface,
-                  title: const Text('Import JSON List', style: TextStyle(fontSize: 16, color: neonLime)),
-                  content: TextField(
-                    controller: ctrl,
-                    maxLines: 7,
-                    style: const TextStyle(fontSize: 12),
-                    decoration: const InputDecoration(border: OutlineInputBorder()),
-                  ),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: neonLime, foregroundColor: Colors.black),
-                      onPressed: () {
-                        try {
-                          final list = (jsonDecode(ctrl.text) as List)
-                              .map((e) => StockPick.fromJson(Map<String, dynamic>.from(e as Map)))
-                              .toList();
-                          setState(() {
-                            picks = list;
-                            selectedStockIndex = 0;
-                          });
-                          _slideCtrl.forward(from: 0.0);
-                          _playSound();
-                          Navigator.pop(ctx);
-                        } catch (_) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Invalid JSON')),
-                          );
-                        }
-                      },
-                      child: const Text('Load'),
-                    ),
-                  ],
-                ),
-              );
-            }
-
-            @override
-            Widget build(BuildContext context) {
-              return Scaffold(
-                backgroundColor: darkBg,
-                body: SafeArea(
-                  child: IndexedStack(
-                    index: navIndex,
-                    children: [
-                      _buildScannerTab(),
-                      _buildChartTab(),
-                      _buildDeskTab(),
-                    ],
-                  ),
-                ),
-                floatingActionButton: navIndex == 0
-                    ? AnimatedBuilder(
-                        animation: _glowCtrl,
-                        builder: (context, child) {
-                          final g = _glowCtrl.value;
-                          return Container(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: neonLime.withOpacity(0.35 + 0.45 * g),
-                                  blurRadius: 16 + 8 * g,
-                                  spreadRadius: 1 + 2 * g,
-                                ),
-                              ],
-                            ),
-                            child: child,
-                          );
-                        },
-                        child: FloatingActionButton(
-                          backgroundColor: neonLime,
-                          foregroundColor: Colors.black,
-                          onPressed: _openAddDialog,
-                          child: const Icon(Icons.add),
-                        ),
-                      )
-                    : null,
-                bottomNavigationBar: Container(
-                  decoration: const BoxDecoration(
-                    color: Color(0xFF0A0C0E),
-                    border: Border(top: BorderSide(color: Color(0xFF1E242B))),
-                  ),
-                  child: BottomNavigationBar(
-                    currentIndex: navIndex,
-                    backgroundColor: Colors.transparent,
-                    selectedItemColor: neonLimeBright,
-                    unselectedItemColor: Colors.white54,
-                    onTap: (i) {
-                      setState(() => navIndex = i);
-                      if (i == 0) _slideCtrl.forward(from: 0.0);
-                    },
-                    items: const [
-                      BottomNavigationBarItem(icon: Icon(Icons.bolt), label: '9:30 List'),
-                      BottomNavigationBarItem(icon: Icon(Icons.candlestick_chart), label: 'Live Chart'),
-                      BottomNavigationBarItem(icon: Icon(Icons.tune), label: 'Desk'),
-                    ],
-                  ),
-                ),
-              );
-            }
-
-            Widget _buildScannerTab() {
-              final items = filteredPicks;
-              return Column(
-                children: [
-                  AnimatedBuilder(
-                    animation: _flashCtrl,
-                    builder: (context, child) {
-                      final f = sin(_flashCtrl.value * pi);
-                      return Container(
-                        margin: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        decoration: BoxDecoration(
-                          color: Color.lerp(neonLime, Colors.white, f * 0.25),
-                          borderRadius: BorderRadius.circular(18),
-                          boxShadow: [
-                            BoxShadow(
-                              color: neonLime.withOpacity(0.2 + 0.45 * f),
-                              blurRadius: 10 + 14 * f,
-                              spreadRadius: 1 + 2 * f,
-                            ),
-                          ],
-                        ),
-                        child: child,
-                      );
-                    },
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              '9:15–9:25 Top Watchlist',
-                              style: TextStyle(
-                                color: Colors.black,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            Text(
-                              autoRefresh
-                                  ? 'Next in ${countdown}s · Cycle #$refreshCycle ($lastSyncTime)'
-                                  : 'Auto Refresh: OFF',
-                              style: const TextStyle(
-                                color: Color(0xFF1A2E05),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                        Row(
-                          children: [
-                            _limeCircleBtn(
-                              soundEnabled ? Icons.volume_up : Icons.volume_off,
-                              () => setState(() => soundEnabled = !soundEnabled),
-                            ),
-                            const SizedBox(width: 8),
-                            _limeCircleBtn(Icons.sync, _runRefreshCycle),
-                            const SizedBox(width: 8),
-                            _limeCircleBtn(Icons.data_object, _openJsonDialog),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: Row(
-                      children: [
-                        _filterPill('முக்கியமானவை', 'ALL'),
-                        const SizedBox(width: 8),
-                        _filterPill('9:15–9:25 Move', 'MOVE'),
-                        const SizedBox(width: 8),
-                        _filterPill('MC Trending', 'MC'),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: items.isEmpty
-                        ? const Center(child: Text('No stocks in filter', style: TextStyle(color: Colors.white54)))
-                        : ListView.builder(
-                            padding: const EdgeInsets.fromLTRB(12, 6, 12, 84),
-                            itemCount: items.length,
-                            itemBuilder: (context, index) {
-                              final s = items[index];
-                              final glowCol = s.isTopMove ? neonLime : const Color(0xFFFACC15);
-                              final beginAt = min(0.55, index * 0.16);
-                              final anim = CurvedAnimation(
-                                parent: _slideCtrl,
-                                curve: Interval(beginAt, 1.0, curve: Curves.easeOutBack),
-                              );
-
-                              return AnimatedBuilder(
-                                animation: Listenable.merge([_glowCtrl, anim]),
-                                builder: (context, child) {
-                                  final pulse = 0.5 + 0.5 * sin((_glowCtrl.value + index * 0.35) * pi);
-                                  final dx = (1.0 - anim.value) * 90.0;
-                                  final dy = (1.0 - anim.value) * 16.0;
-
-                                  return Opacity(
-                                    opacity: anim.value.clamp(0.0, 1.0),
-                                    child: Transform.translate(
-                                      offset: Offset(dx, dy),
-                                      child: Container(
-                                        margin: const EdgeInsets.only(bottom: 12),
-                                        decoration: BoxDecoration(
-                                          borderRadius: BorderRadius.circular(16),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: glowCol.withOpacity(0.14 + 0.24 * pulse),
-                                              blurRadius: 12 + 8 * pulse,
-                                              spreadRadius: 0.5 + pulse,
-                                            ),
-                                          ],
-                                        ),
-                                        child: child,
-                                      ),
-                                    ),
-                                  );
-                                },
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(16),
-                                  onTap: () {
-                                    final realIdx = picks.indexOf(s);
-                                    if (realIdx >= 0) {
-                                      setState(() {
-                                        selectedStockIndex = realIdx;
-                                        navIndex = 1;
-                                      });
-                                    }
-                                  },
-                                  child: Container(
-                                    padding: const EdgeInsets.all(14),
-                                    decoration: BoxDecoration(
-                                      color: cardSurface,
-                                      borderRadius: BorderRadius.circular(16),
-                                      border: Border.all(color: glowCol.withOpacity(0.65)),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(s.symbol, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                                                Text(s.subtitle, style: const TextStyle(fontSize: 11, color: Colors.white54)),
-                                              ],
-                                            ),
-                                            Column(
-                                              crossAxisAlignment: CrossAxisAlignment.end,
-                                              children: [
-                                                Text(s.ltp, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: neonLimeBright)),
-                                                Text(s.change, style: const TextStyle(fontSize: 12, color: Color(0xFF4ADE80), fontWeight: FontWeight.w700)),
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 8),
-                                        Wrap(
-                                          spacing: 6,
-                                          children: [
-                                            if (s.isMcTrending) _tag('MC Trending', const Color(0xFF3F2E05), const Color(0xFFFACC15)),
-                                            if (s.isTopMove) _tag('9:15–9:25 Top', const Color(0xFF1A2E05), neonLimeBright),
-                                            _tag('Vol ${s.volumeRatio}', const Color(0xFF1B2028), Colors.white70),
-                                          ],
-                                        ),
-                                        const Divider(height: 18, color: Color(0xFF1E242B)),
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            _lvl('Entry', s.entry, Colors.white),
-                                            _lvl('SL', s.stopLoss, const Color(0xFFF87171)),
-                                            _lvl('Target', s.target, neonLimeBright),
-                                            const Icon(Icons.candlestick_chart, color: neonLime, size: 22),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                ],
-              );
-            }
-
-            Widget _buildChartTab() {
-              if (picks.isEmpty) {
-                return const Center(child: Text('Add a stock to view live chart', style: TextStyle(color: Colors.white54)));
-              }
-              final idx = selectedStockIndex.clamp(0, picks.length - 1);
-              final s = picks[idx];
-              final lastC = s.candles.last;
-
-              double minP = s.candles.first.low;
-              double maxP = s.candles.first.high;
-              for (final c in s.candles) {
-                if (c.low < minP) minP = c.low;
-                if (c.high > maxP) maxP = c.high;
-              }
-              final midP = (maxP + minP) / 2;
-              final qHigh = (maxP + midP) / 2;
-              final qLow = (minP + midP) / 2;
-
-              return Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: List.generate(picks.length, (i) {
-                          final active = i == idx;
-                          return Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              label: Text(picks[i].symbol),
-                              selected: active,
-                              selectedColor: neonLime,
-                              labelStyle: TextStyle(
-                                color: active ? Colors.black : Colors.white,
-                                fontWeight: FontWeight.bold,
-                              ),
-                              onSelected: (_) => setState(() => selectedStockIndex = i),
-                            ),
-                          );
-                        }),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: cardSurface,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: neonLime.withOpacity(0.35)),
-                      ),
-                      child: Column(
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(s.symbol, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
-                                  Text('Next tick: ${countdown}s · ${s.reason}', style: const TextStyle(fontSize: 11, color: Colors.white60)),
-                                ],
-                              ),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Text('LTP ${s.ltp}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: neonLimeBright)),
-                                  Text(s.change, style: const TextStyle(fontSize: 11, color: Color(0xFF4ADE80))),
-                                ],
-                              ),
-                            ],
-                          ),
-                          const Divider(height: 14, color: Color(0xFF1E242B)),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              _miniStat('O', lastC.open.toStringAsFixed(1)),
-                              _miniStat('H', lastC.high.toStringAsFixed(1)),
-                              _miniStat('L', lastC.low.toStringAsFixed(1)),
-                              _miniStat('C', lastC.close.toStringAsFixed(1)),
-                              _miniStat('Entry', s.entry),
-                              _miniStat('SL', s.stopLoss),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Expanded(
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF090B0E),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFF1E242B)),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: CustomPaint(
-                                painter: CrispPriceChartPainter(
-                                  candles: s.candles,
-                                  minP: minP,
-                                  maxP: maxP,
-                                  ltp: s.ltpNum,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            SizedBox(
-                              width: 64,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  _axisTag(maxP.toStringAsFixed(1), const Color(0xFF1E293B), Colors.white),
-                                  _axisTag(qHigh.toStringAsFixed(1), Colors.transparent, Colors.white54),
-                                  _axisTag(midP.toStringAsFixed(1), Colors.transparent, Colors.white54),
-                                  _axisTag(s.ltpNum.toStringAsFixed(1), neonLime, Colors.black),
-                                  _axisTag(qLow.toStringAsFixed(1), Colors.transparent, Colors.white54),
-                                  _axisTag(minP.toStringAsFixed(1), const Color(0xFF1E293B), Colors.white),
-                                  const Text('C1 → C20', style: TextStyle(fontSize: 9, color: Colors.white38)),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }
-
-            Widget _axisTag(String text, Color bg, Color fg) {
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(4)),
-                child: Text(
-                  text,
-                  style: TextStyle(fontSize: 10, color: fg, fontWeight: FontWeight.w700),
-                ),
-              );
-            }
-
-            Widget _miniStat(String k, String v) {
-              return Column(
-                children: [
-                  Text(k, style: const TextStyle(fontSize: 10, color: Colors.white54)),
-                  Text(v, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
-                ],
-              );
-            }
-
-            Widget _buildDeskTab() {
-              return ListView(
-                padding: const EdgeInsets.all(12),
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: neonLime,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          '9:30 Momentum Desk',
-                          style: TextStyle(color: Colors.black, fontSize: 20, fontWeight: FontWeight.w800),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Every ${refreshSeconds}s Auto Refresh · Sound ${soundEnabled ? "ON" : "OFF"}',
-                          style: const TextStyle(color: Color(0xFF1A2E05), fontSize: 12, fontWeight: FontWeight.w700),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SwitchListTile(
-                    tileColor: cardSurface,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    title: const Text('30s Auto Refresh', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Every 30s updates live price, slides & sounds'),
-                    activeColor: neonLime,
-                    value: autoRefresh,
-                    onChanged: (v) {
-                      setState(() => autoRefresh = v);
-                      _startTimer();
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    tileColor: cardSurface,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    title: const Text('Refresh Sound Alert', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Plays alert sound every 30s on refresh'),
-                    activeColor: neonLime,
-                    value: soundEnabled,
-                    onChanged: (v) => setState(() => soundEnabled = v),
-                  ),
-                  const SizedBox(height: 12),
-                  GridView.count(
-                    crossAxisCount: 2,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    crossAxisSpacing: 10,
-                    mainAxisSpacing: 10,
-                    childAspectRatio: 1.55,
-                    children: [
-                      _shortcutTile('Add Stock', Icons.add_circle_outline, _openAddDialog),
-                      _shortcutTile('JSON Import', Icons.code, _openJsonDialog),
-                      _shortcutTile('Refresh Now', Icons.sync, _runRefreshCycle),
-                      _shortcutTile('Clear List', Icons.delete_outline, () => setState(() => picks.clear())),
-                    ],
-                  ),
-                ],
-              );
-            }
-
-            Widget _shortcutTile(String title, IconData icon, VoidCallback onTap) {
-              return InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: onTap,
-                child: Container(
-                  padding: const EdgeInsets.all(14),
+                return AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: cardSurface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFF1E242B)),
+                    borderRadius: BorderRadius.circular(20),
+                    gradient: LinearGradient(
+                      colors: [const Color(0xFF111C33), color.withOpacity(0.14)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    border: Border.all(color: color.withOpacity(0.6), width: 1.4),
                   ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Icon(icon, color: neonLime, size: 26),
-                      const SizedBox(height: 6),
-                      Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(item.source.toUpperCase(), style: const TextStyle(fontSize: 10, color: Color(0xFF38BDF8), fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 6),
+                          Text(item.symbol, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
+                          Text(item.name, style: const TextStyle(fontSize: 12, color: Colors.white60)),
+                        ],
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text('₹${item.ltp.toStringAsFixed(2)}', style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: color.withOpacity(0.2),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              '${pos ? '+' : ''}${item.changePct.toStringAsFixed(2)}%',
+                              style: TextStyle(color: color, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
-                ),
-              );
-            }
-
-            Widget _limeCircleBtn(IconData icon, VoidCallback onTap) {
-              return InkWell(
-                onTap: onTap,
-                child: Container(
-                  width: 34,
-                  height: 34,
-                  decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.black),
-                  child: Icon(icon, color: neonLimeBright, size: 17),
-                ),
-              );
-            }
-
-            Widget _filterPill(String label, String mode) {
-              final sel = filterMode == mode;
-              return ChoiceChip(
-                label: Text(label, style: TextStyle(fontSize: 12, color: sel ? Colors.black : Colors.white)),
-                selected: sel,
-                selectedColor: neonLime,
-                backgroundColor: cardSurface,
-                onSelected: (_) {
-                  setState(() => filterMode = mode);
-                  _slideCtrl.forward(from: 0.0);
-                },
-              );
-            }
-
-            Widget _tag(String text, Color bg, Color fg) {
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
-                child: Text(text, style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w600)),
-              );
-            }
-
-            Widget _lvl(String label, String val, Color col) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: const TextStyle(fontSize: 10, color: Colors.white54)),
-                  Text(val, style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: col)),
-                ],
-              );
-            }
-          }
-
-          class CrispPriceChartPainter extends CustomPainter {
-            final List<CandlePoint> candles;
-            final double minP;
-            final double maxP;
-            final double ltp;
-
-            CrispPriceChartPainter({
-              required this.candles,
-              required this.minP,
-              required this.maxP,
-              required this.ltp,
-            });
-
-            @override
-            void paint(Canvas canvas, Size size) {
-              if (candles.isEmpty) return;
-              final chartH = size.height * 0.78;
-              final volTop = size.height * 0.82;
-              final volH = size.height * 0.16;
-
-              final gridPaint = Paint()
-                ..color = Colors.white.withOpacity(0.08)
-                ..strokeWidth = 1;
-
-              for (int g = 0; g <= 4; g++) {
-                final gy = (chartH / 4) * g;
-                canvas.drawLine(Offset(0, gy), Offset(size.width, gy), gridPaint);
-              }
-
-              final span = (maxP - minP) <= 0 ? 1.0 : (maxP - minP);
-              double yForPrice(double p) =>
-                  chartH - ((p - minP) / span) * (chartH - 12) - 6;
-
-              double maxV = 1;
-              for (final c in candles) {
-                if (c.volume > maxV) maxV = c.volume;
-              }
-
-              final stepW = size.width / candles.length;
-              final candleW = max(3.5, stepW * 0.56);
-              final linePath = Path();
-
-              for (int i = 0; i < candles.length; i++) {
-                final c = candles[i];
-                final cx = i * stepW + stepW / 2;
-                final bullish = c.close >= c.open;
-                final col = bullish ? const Color(0xFF22C55E) : const Color(0xFFEF4444);
-
-                canvas.drawLine(
-                  Offset(cx, yForPrice(c.high)),
-                  Offset(cx, yForPrice(c.low)),
-                  Paint()..color = col..strokeWidth = 1.4,
                 );
-
-                final topY = yForPrice(max(c.open, c.close));
-                final botY = yForPrice(min(c.open, c.close));
-                canvas.drawRect(
-                  Rect.fromLTRB(cx - candleW / 2, topY, cx + candleW / 2, max(topY + 2.5, botY)),
-                  Paint()..color = col,
-                );
-
-                final barH = (c.volume / maxV) * volH;
-                canvas.drawRect(
-                  Rect.fromLTRB(cx - candleW / 2, volTop + volH - barH, cx + candleW / 2, volTop + volH),
-                  Paint()..color = col.withOpacity(0.5),
-                );
-
-                final closeY = yForPrice(c.close);
-                if (i == 0) {
-                  linePath.moveTo(cx, closeY);
-                } else {
-                  linePath.lineTo(cx, closeY);
-                }
-              }
-
-              canvas.drawPath(
-                linePath,
-                Paint()
-                  ..color = const Color(0xFFBEF264)
-                  ..style = PaintingStyle.stroke
-                  ..strokeWidth = 1.8,
-              );
-
-              final ltpY = yForPrice(ltp).clamp(4.0, chartH - 4.0);
-              canvas.drawLine(
-                Offset(0, ltpY),
-                Offset(size.width, ltpY),
-                Paint()
-                  ..color = const Color(0xFFA3E635)
-                  ..strokeWidth = 1.3,
-              );
-            }
-
-            @override
-            bool shouldRepaint(covariant CrispPriceChartPainter oldDelegate) => true;
-          }
-          EOF
-      - run: flutter pub get
-      - run: flutter build apk --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: morning-scanner-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+              },
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('5m CANDLESTICK • ${current.symbol}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: Colors.white70)),
+                const Text('TradingView', style: TextStyle(fontSize: 11, color: Color(0xFF38BDF8))),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: Colors.white12),
+              ),
+              clipBehavior: Clip.hardEdge,
+              child: WebViewWidget(controller: _webController),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
