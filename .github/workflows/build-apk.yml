@@ -20,11 +20,9 @@ jobs:
           channel: 'stable'
       - run: flutter create --project-name morning_scanner --platforms android .
       - run: cp main.dart lib/main.dart
-      - run: |
-          echo "org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m" >> android/gradle.properties
-          echo "android.useAndroidX=true" >> android/gradle.properties
       - run: flutter pub get
-      - run: flutter build apk --release
+      - run: flutter analyze
+      - run: flutter build apk --release 2>&1 | tee build.log || (echo "=== FAILURE LINES ===" && grep -iE "error:|exception|FAILURE|e: |incompatible|sdk|namespace|kotlin|gradle|dart" build.log | tail -n 35 && exit 1)
       - uses: actions/upload-artifact@v4
         with:
           name: morning-scanner-apk
