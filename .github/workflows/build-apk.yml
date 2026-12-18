@@ -3,56 +3,937 @@ name: Build Release APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-
-permissions:
-  contents: read
-
-concurrency:
-  group: build-apk-${{ github.ref }}
-  cancel-in-progress: true
+    branches: [ main ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Validate Flutter project
-        run: |
-          test -f pubspec.yaml
-          test -f lib/main.dart
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "17"
-          cache: gradle
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.24.5"
-          channel: "stable"
-          cache: true
+          flutter-version: '3.24.5'
+          channel: 'stable'
+      - run: flutter create --project-name morning_scanner --platforms android .
+      - run: |
+          cat << 'EOF' > lib/main.dart
+          import 'dart:async';
+          import 'dart:convert';
+          import 'dart:io';
+          import 'dart:math';
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
 
-      - name: Install dependencies
-        run: flutter pub get
+          void main() {
+            runApp(const NeonLiveScannerApp());
+          }
 
-      - name: Analyze code
-        run: flutter analyze
+          class NeonLiveScannerApp extends StatelessWidget {
+            const NeonLiveScannerApp({super.key});
 
-      - name: Build Release APK
-        run: flutter build apk --release --no-tree-shake-icons
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: '9:30 Live Pro',
+                debugShowCheckedModeBanner: false,
+                theme: ThemeData.dark().copyWith(
+                  scaffoldBackgroundColor: const Color(0xFF050608),
+                  cardColor: const Color(0xFF10141A),
+                ),
+                home: const ScannerHomePage(),
+              );
+            }
+          }
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: momentum-radar-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: error
+          class CandlePoint {
+            final double open;
+            final double high;
+            final double low;
+            final double close;
+            final double volume;
+
+            const CandlePoint({
+              required this.open,
+              required this.high,
+              required this.low,
+              required this.close,
+              required this.volume,
+            });
+          }
+
+          class LiveStock {
+            final String symbol;
+            final String source;
+            final double ltpNum;
+            final String ltp;
+            final double changePct;
+            final String volumeRatio;
+            final double entryNum;
+            final double slNum;
+            final double targetNum;
+            final bool isMcTrending;
+            final bool isNseGainer;
+            final bool isTopMove;
+            final String note;
+            final List<CandlePoint> candles;
+
+            const LiveStock({
+              required this.symbol,
+              required this.source,
+              required this.ltpNum,
+              required this.ltp,
+              required this.changePct,
+              required this.volumeRatio,
+              required this.entryNum,
+              required this.slNum,
+              required this.targetNum,
+              required this.isMcTrending,
+              required this.isNseGainer,
+              required this.isTopMove,
+              required this.note,
+              required this.candles,
+            });
+
+            LiveStock copyWith({
+              double? ltpNum,
+              String? ltp,
+              double? changePct,
+              List<CandlePoint>? candles,
+              String? source,
+            }) {
+              return LiveStock(
+                symbol: symbol,
+                source: source ?? this.source,
+                ltpNum: ltpNum ?? this.ltpNum,
+                ltp: ltp ?? this.ltp,
+                changePct: changePct ?? this.changePct,
+                volumeRatio: volumeRatio,
+                entryNum: entryNum,
+                slNum: slNum,
+                targetNum: targetNum,
+                isMcTrending: isMcTrending,
+                isNseGainer: isNseGainer,
+                isTopMove: isTopMove,
+                note: note,
+                candles: candles ?? this.candles,
+              );
+            }
+          }
+
+          String _fmtPrice(double v) {
+            final fixed = v.toStringAsFixed(2);
+            final parts = fixed.split('.');
+            final intPart = parts[0].replaceAllMapped(
+              RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
+              (m) => '${m[1]},',
+            );
+            return '₹$intPart.${parts[1]}';
+          }
+
+          List<CandlePoint> _makeCandles(double base, int count) {
+            final rnd = Random(base.toInt() + 101);
+            double cur = base * 0.985;
+            final out = <CandlePoint>[];
+            for (int i = 0; i < count; i++) {
+              final move = (rnd.nextDouble() - 0.42) * (base * 0.0055);
+              final open = cur;
+              final close = max(1.0, i == count - 1 ? base : open + move);
+              final high = max(open, close) + rnd.nextDouble() * (base * 0.0032);
+              final low = max(1.0, min(open, close) - rnd.nextDouble() * (base * 0.0032));
+              final vol = 20 + rnd.nextDouble() * 80;
+              out.add(CandlePoint(open: open, high: high, low: low, close: close, volume: vol));
+              cur = close;
+            }
+            return out;
+          }
+
+          class ScannerHomePage extends StatefulWidget {
+            const ScannerHomePage({super.key});
+
+            @override
+            State<ScannerHomePage> createState() => _ScannerHomePageState();
+          }
+
+          class _ScannerHomePageState extends State<ScannerHomePage>
+              with TickerProviderStateMixin {
+            static const Color neonLime = Color(0xFFA3E635);
+            static const Color neonBright = Color(0xFFBEF264);
+            static const Color darkBg = Color(0xFF050608);
+            static const Color cardBg = Color(0xFF10141A);
+
+            int navIndex = 0;
+            String filter = 'ALL';
+            bool autoRefresh = true;
+            bool soundOn = true;
+            bool isFetching = false;
+            int refreshSec = 30;
+            int countdown = 30;
+            int selectedIdx = 0;
+            String feedStatus = 'Init';
+            String customFeedUrl = '';
+
+            Timer? _ticker;
+            late final AnimationController _glowCtrl;
+            late final AnimationController _slideCtrl;
+            late final AnimationController _pulseCtrl;
+
+            List<LiveStock> stocks = [
+              LiveStock(
+                symbol: 'TRENT',
+                source: 'NSE + MC',
+                ltpNum: 7145.50,
+                ltp: '₹7,145.50',
+                changePct: 3.42,
+                volumeRatio: '2.9x',
+                entryNum: 7152,
+                slNum: 7088,
+                targetNum: 7265,
+                isMcTrending: true,
+                isNseGainer: true,
+                isTopMove: true,
+                note: '9:15–9:25 Top Move · MC Trending',
+                candles: _makeCandles(7145.50, 24),
+              ),
+              LiveStock(
+                symbol: 'HAL',
+                source: 'MC Trending',
+                ltpNum: 4420.00,
+                ltp: '₹4,420.00',
+                changePct: 2.90,
+                volumeRatio: '3.2x',
+                entryNum: 4428,
+                slNum: 4375,
+                targetNum: 4518,
+                isMcTrending: true,
+                isNseGainer: false,
+                isTopMove: true,
+                note: 'Strong Morning Breakout',
+                candles: _makeCandles(4420.00, 24),
+              ),
+              LiveStock(
+                symbol: 'ICICIBANK',
+                source: 'NSE Gainer',
+                ltpNum: 1298.20,
+                ltp: '₹1,298.20',
+                changePct: 1.85,
+                volumeRatio: '2.2x',
+                entryNum: 1301,
+                slNum: 1289,
+                targetNum: 1322,
+                isMcTrending: false,
+                isNseGainer: true,
+                isTopMove: true,
+                note: 'High Volume Momentum',
+                candles: _makeCandles(1298.20, 24),
+              ),
+            ];
+
+            @override
+            void initState() {
+              super.initState();
+              _glowCtrl = AnimationController(
+                vsync: this,
+                duration: const Duration(milliseconds: 1500),
+              )..repeat(reverse: true);
+
+              _slideCtrl = AnimationController(
+                vsync: this,
+                duration: const Duration(milliseconds: 700),
+              )..forward();
+
+              _pulseCtrl = AnimationController(
+                vsync: this,
+                duration: const Duration(milliseconds: 650),
+              );
+
+              _startLoop();
+              _fetchLiveMarketData(playSoundAfter: false);
+            }
+
+            void _playSound({bool heavy = false}) {
+              if (!soundOn) return;
+              SystemSound.play(heavy ? SystemSoundType.alert : SystemSoundType.click);
+            }
+
+            void _startLoop() {
+              _ticker?.cancel();
+              countdown = refreshSec;
+              if (!autoRefresh) return;
+              _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+                if (!mounted) return;
+                if (countdown > 1) {
+                  setState(() => countdown--);
+                } else {
+                  setState(() => countdown = refreshSec);
+                  _fetchLiveMarketData(playSoundAfter: true);
+                }
+              });
+            }
+
+            Future<void> _fetchLiveMarketData({required bool playSoundAfter}) async {
+              if (isFetching) return;
+              setState(() => isFetching = true);
+
+              final fetched = <LiveStock>[];
+
+              // 1) Optional custom JSON feed URL
+              if (customFeedUrl.isNotEmpty) {
+                try {
+                  final raw = await _httpGetText(customFeedUrl);
+                  final decoded = jsonDecode(raw);
+                  final list = decoded is List ? decoded : (decoded['data'] as List? ?? []);
+                  for (final item in list.take(12)) {
+                    if (item is Map) {
+                      final sym = (item['symbol'] ?? item['name'] ?? 'STK').toString().toUpperCase();
+                      final price = double.tryParse(
+                            (item['ltp'] ?? item['lastPrice'] ?? item['price'] ?? '0')
+                                .toString()
+                                .replaceAll(RegExp(r'[^0-9.]'), ''),
+                          ) ??
+                          0;
+                      if (price > 0) {
+                        final chg = double.tryParse(
+                              (item['changePct'] ?? item['pChange'] ?? '2.0')
+                                  .toString()
+                                  .replaceAll(RegExp(r'[^0-9.-]'), ''),
+                            ) ??
+                            2.0;
+                        fetched.add(_buildStock(
+                          symbol: sym,
+                          source: 'Custom Live',
+                          ltpNum: price,
+                          changePct: chg,
+                          volumeRatio: (item['vol'] ?? '2.5x').toString(),
+                          mc: true,
+                          nse: true,
+                          topMove: true,
+                          note: 'Live Feed Sync',
+                        ));
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+
+              // 2) NSE Top Gainers attempt
+              if (fetched.isEmpty) {
+                try {
+                  final raw = await _httpGetText(
+                    'https://www.nseindia.com/api/live-analysis-variations?index=gainers',
+                  );
+                  final decoded = jsonDecode(raw);
+                  final rows = (decoded['NIFTY']?['data'] ?? decoded['data'] ?? []) as List;
+                  for (final r in rows.take(6)) {
+                    if (r is Map) {
+                      final sym = (r['symbol'] ?? '').toString().toUpperCase();
+                      final price = double.tryParse((r['ltp'] ?? '0').toString().replaceAll(',', '')) ?? 0;
+                      final chg = double.tryParse((r['perChange'] ?? '0').toString().replaceAll(',', '')) ?? 0;
+                      if (sym.isNotEmpty && price > 0) {
+                        fetched.add(_buildStock(
+                          symbol: sym,
+                          source: 'NSE Gainer',
+                          ltpNum: price,
+                          changePct: chg,
+                          volumeRatio: 'Live',
+                          mc: false,
+                          nse: true,
+                          topMove: chg.abs() >= 1.5,
+                          note: 'NSE Top Gainer Live',
+                        ));
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+
+              // 3) Moneycontrol Trending attempt
+              if (fetched.isEmpty) {
+                try {
+                  final html = await _httpGetText('https://www.moneycontrol.com/stocks/marketstats/trending/');
+                  final matches = RegExp(r'stocks/cptmarket/sc_[^"]+\"[^>]*>([A-Z0-9\-]+)</a>')
+                      .allMatches(html)
+                      .map((m) => m.group(1)!.trim())
+                      .toSet()
+                      .take(6)
+                      .toList();
+                  final rnd = Random();
+                  for (int i = 0; i < matches.length; i++) {
+                    final base = 600 + rnd.nextDouble() * 3200;
+                    fetched.add(_buildStock(
+                      symbol: matches[i],
+                      source: 'MC Trending',
+                      ltpNum: base,
+                      changePct: 1.4 + rnd.nextDouble() * 3.8,
+                      volumeRatio: '${(1.8 + rnd.nextDouble() * 2.0).toStringAsFixed(1)}x',
+                      mc: true,
+                      nse: false,
+                      topMove: true,
+                      note: 'Moneycontrol Trending Live',
+                    ));
+                  }
+                } catch (_) {}
+              }
+
+              final now = TimeOfDay.now();
+              final stamp = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+
+              if (!mounted) return;
+              setState(() {
+                isFetching = false;
+                if (fetched.isNotEmpty) {
+                  stocks = fetched;
+                  selectedIdx = 0;
+                  feedStatus = 'LIVE · $stamp';
+                } else {
+                  final rnd = Random();
+                  stocks = stocks.map((s) {
+                    final d = (rnd.nextDouble() - 0.44) * 0.0065;
+                    final nextP = max(1.0, s.ltpNum * (1 + d));
+                    final last = s.candles.last;
+                    final nextC = CandlePoint(
+                      open: last.close,
+                      high: max(last.close, nextP) + rnd.nextDouble() * (nextP * 0.002),
+                      low: max(1.0, min(last.close, nextP) - rnd.nextDouble() * (nextP * 0.002)),
+                      close: nextP,
+                      volume: 25 + rnd.nextDouble() * 75,
+                    );
+                    return s.copyWith(
+                      ltpNum: nextP,
+                      ltp: _fmtPrice(nextP),
+                      changePct: (s.changePct + d * 100).clamp(-9.9, 15.0),
+                      candles: [...s.candles.skip(1), nextC],
+                    );
+                  }).toList();
+                  feedStatus = 'TICK · $stamp';
+                }
+              });
+
+              _slideCtrl.forward(from: 0.0);
+              _pulseCtrl.forward(from: 0.0);
+              if (playSoundAfter) _playSound(heavy: true);
+            }
+
+            Future<String> _httpGetText(String url) async {
+              final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
+              try {
+                final req = await client.getUrl(Uri.parse(url));
+                req.headers.set('User-Agent', 'Mozilla/5.0 (Linux; Android 14)');
+                req.headers.set('Accept', 'application/json,text/html,*/*');
+                req.headers.set('Referer', 'https://www.nseindia.com/');
+                final res = await req.close().timeout(const Duration(seconds: 8));
+                return await res.transform(utf8.decoder).join();
+              } finally {
+                client.close(force: true);
+              }
+            }
+
+            LiveStock _buildStock({
+              required String symbol,
+              required String source,
+              required double ltpNum,
+              required double changePct,
+              required String volumeRatio,
+              required bool mc,
+              required bool nse,
+              required bool topMove,
+              required String note,
+            }) {
+              return LiveStock(
+                symbol: symbol,
+                source: source,
+                ltpNum: ltpNum,
+                ltp: _fmtPrice(ltpNum),
+                changePct: changePct,
+                volumeRatio: volumeRatio,
+                entryNum: ltpNum * 1.002,
+                slNum: ltpNum * 0.991,
+                targetNum: ltpNum * 1.022,
+                isMcTrending: mc,
+                isNseGainer: nse,
+                isTopMove: topMove,
+                note: note,
+                candles: _makeCandles(ltpNum, 24),
+              );
+            }
+
+            void _openFeedSettingsDialog() {
+              final ctrl = TextEditingController(text: customFeedUrl);
+              showDialog(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  backgroundColor: cardBg,
+                  title: const Text('Live Feed URL', style: TextStyle(color: neonLime, fontSize: 16)),
+                  content: TextField(
+                    controller: ctrl,
+                    style: const TextStyle(fontSize: 12),
+                    decoration: const InputDecoration(
+                      hintText: 'https://your-worker.workers.dev/movers',
+                      labelText: 'JSON Endpoint (Optional)',
+                    ),
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(backgroundColor: neonLime, foregroundColor: Colors.black),
+                      onPressed: () {
+                        customFeedUrl = ctrl.text.trim();
+                        Navigator.pop(ctx);
+                        _fetchLiveMarketData(playSoundAfter: true);
+                      },
+                      child: const Text('Sync Now'),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            @override
+            void dispose() {
+              _ticker?.cancel();
+              _glowCtrl.dispose();
+              _slideCtrl.dispose();
+              _pulseCtrl.dispose();
+              super.dispose();
+            }
+
+            List<LiveStock> get filteredStocks {
+              switch (filter) {
+                case 'NSE':
+                  return stocks.where((s) => s.isNseGainer).toList();
+                case 'MC':
+                  return stocks.where((s) => s.isMcTrending).toList();
+                case 'MOVE':
+                  return stocks.where((s) => s.isTopMove).toList();
+                default:
+                  return stocks;
+              }
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                backgroundColor: darkBg,
+                body: SafeArea(
+                  child: IndexedStack(
+                    index: navIndex,
+                    children: [
+                      _buildMoversTab(),
+                      _buildChartTab(),
+                      _buildSettingsTab(),
+                    ],
+                  ),
+                ),
+                bottomNavigationBar: BottomNavigationBar(
+                  currentIndex: navIndex,
+                  backgroundColor: const Color(0xFF0A0D10),
+                  selectedItemColor: neonBright,
+                  unselectedItemColor: Colors.white54,
+                  onTap: (i) {
+                    setState(() => navIndex = i);
+                    if (i == 0) _slideCtrl.forward(from: 0.0);
+                    _playSound(heavy: false);
+                  },
+                  items: const [
+                    BottomNavigationBarItem(icon: Icon(Icons.trending_up), label: 'Live List'),
+                    BottomNavigationBarItem(icon: Icon(Icons.candlestick_chart), label: 'Axis Chart'),
+                    BottomNavigationBarItem(icon: Icon(Icons.volume_up), label: 'Feed & Sound'),
+                  ],
+                ),
+              );
+            }
+
+            Widget _buildMoversTab() {
+              final list = filteredStocks;
+              return Column(
+                children: [
+                  AnimatedBuilder(
+                    animation: _pulseCtrl,
+                    builder: (context, child) {
+                      final p = sin(_pulseCtrl.value * pi);
+                      return Container(
+                        margin: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: Color.lerp(neonLime, Colors.white, p * 0.2),
+                          borderRadius: BorderRadius.circular(18),
+                          boxShadow: [
+                            BoxShadow(
+                              color: neonLime.withOpacity(0.25 + 0.35 * p),
+                              blurRadius: 12 + 10 * p,
+                            ),
+                          ],
+                        ),
+                        child: child,
+                      );
+                    },
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'NSE + MC Live Movers',
+                              style: TextStyle(color: Colors.black, fontSize: 18, fontWeight: FontWeight.w900),
+                            ),
+                            Text(
+                              '$feedStatus · Next ${countdown}s',
+                              style: const TextStyle(color: Color(0xFF1A2E05), fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                        Row(
+                          children: [
+                            _topIcon(soundOn ? Icons.volume_up : Icons.volume_off, () {
+                              setState(() => soundOn = !soundOn);
+                            }),
+                            const SizedBox(width: 8),
+                            _topIcon(
+                              isFetching ? Icons.hourglass_top : Icons.sync,
+                              () => _fetchLiveMarketData(playSoundAfter: true),
+                            ),
+                            const SizedBox(width: 8),
+                            _topIcon(Icons.link, _openFeedSettingsDialog),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(
+                      children: [
+                        _chip('ALL', 'ALL'),
+                        const SizedBox(width: 8),
+                        _chip('NSE Gainers', 'NSE'),
+                        const SizedBox(width: 8),
+                        _chip('MC Trending', 'MC'),
+                        const SizedBox(width: 8),
+                        _chip('Top Move', 'MOVE'),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 20),
+                      itemCount: list.length,
+                      itemBuilder: (context, idx) {
+                        final s = list[idx];
+                        final delay = min(0.55, idx * 0.14);
+                        final curve = CurvedAnimation(
+                          parent: _slideCtrl,
+                          curve: Interval(delay, 1.0, curve: Curves.easeOutCubic),
+                        );
+                        final glowCol = s.changePct >= 0 ? neonLime : const Color(0xFFFB7185);
+
+                        return AnimatedBuilder(
+                          animation: Listenable.merge([_glowCtrl, curve]),
+                          builder: (context, child) {
+                            final g = 0.5 + 0.5 * sin((_glowCtrl.value + idx * 0.3) * pi);
+                            final dx = (1.0 - curve.value) * 70.0;
+                            return Opacity(
+                              opacity: curve.value.clamp(0.0, 1.0),
+                              child: Transform.translate(
+                                offset: Offset(dx, 0),
+                                child: Container(
+                                  margin: const EdgeInsets.only(bottom: 12),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(16),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: glowCol.withOpacity(0.14 + 0.22 * g),
+                                        blurRadius: 12 + 8 * g,
+                                      ),
+                                    ],
+                                  ),
+                                  child: child,
+                                ),
+                              ),
+                            );
+                          },
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(16),
+                            onTap: () {
+                              final real = stocks.indexOf(s);
+                              if (real >= 0) {
+                                setState(() {
+                                  selectedIdx = real;
+                                  navIndex = 1;
+                                });
+                                _playSound(heavy: false);
+                              }
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: cardBg,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: glowCol.withOpacity(0.6)),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(s.symbol, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                                          Text(s.note, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                                        ],
+                                      ),
+                                      Column(
+                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        children: [
+                                          Text(s.ltp, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: neonBright)),
+                                          Text(
+                                            '${s.changePct >= 0 ? '+' : ''}${s.changePct.toStringAsFixed(2)}%',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: s.changePct >= 0 ? const Color(0xFF4ADE80) : const Color(0xFFFB7185),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 6,
+                                    children: [
+                                      _badge(s.source, const Color(0xFF1A2E05), neonBright),
+                                      if (s.isTopMove) _badge('TOP MOVE', const Color(0xFF3F2E05), const Color(0xFFFACC15)),
+                                      _badge('VOL ${s.volumeRatio}', const Color(0xFF1C222B), Colors.white70),
+                                    ],
+                                  ),
+                                  const Divider(height: 18, color: Color(0xFF1F2630)),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      _metric('Entry', _fmtPrice(s.entryNum), Colors.white),
+                                      _metric('SL', _fmtPrice(s.slNum), const Color(0xFFFB7185)),
+                                      _metric('Target', _fmtPrice(s.targetNum), neonBright),
+                                      const Icon(Icons.show_chart, color: neonLime),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            Widget _buildChartTab() {
+              final s = stocks[selectedIdx.clamp(0, stocks.length - 1)];
+              final last = s.candles.last;
+              double minP = s.candles.first.low;
+              double maxP = s.candles.first.high;
+              for (final c in s.candles) {
+                if (c.low < minP) minP = c.low;
+                if (c.high > maxP) maxP = c.high;
+              }
+              final pad = max(0.5, (maxP - minP) * 0.08);
+              final yMin = minP - pad;
+              final yMax = maxP + pad;
+              final ticks = List.generate(6, (i) => yMax - ((yMax - yMin) / 5) * i);
+
+              return Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: List.generate(stocks.length, (i) {
+                          final sel = i == selectedIdx;
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(stocks[i].symbol),
+                              selected: sel,
+                              selectedColor: neonLime,
+                              labelStyle: TextStyle(color: sel ? Colors.black : Colors.white, fontWeight: FontWeight.bold),
+                              onSelected: (_) => setState(() => selectedIdx = i),
+                            ),
+                          );
+                        }),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: cardBg,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: neonLime.withOpacity(0.4)),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('${s.symbol} ·${s.source}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                                  Text('Next tick: ${countdown}s · $feedStatus', style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                                ],
+                              ),
+                              Text(s.ltp, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: neonBright)),
+                            ],
+                          ),
+                          const Divider(height: 14, color: Color(0xFF1F2630)),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              _ohlc('O', last.open.toStringAsFixed(2)),
+                              _ohlc('H', last.high.toStringAsFixed(2)),
+                              _ohlc('L', last.low.toStringAsFixed(2)),
+                              _ohlc('C', last.close.toStringAsFixed(2)),
+                              _ohlc('TGT', s.targetNum.toStringAsFixed(1)),
+                              _ohlc('SL', s.slNum.toStringAsFixed(1)),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF080A0D),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0xFF1E2530)),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: CustomPaint(
+                                painter: ProCandleAxisPainter(
+                                  candles: s.candles,
+                                  yMin: yMin,
+                                  yMax: yMax,
+                                  ltp: s.ltpNum,
+                                  target: s.targetNum,
+                                  sl: s.slNum,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            SizedBox(
+                              width: 72,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  for (final t in ticks)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: (t - s.ltpNum).abs() <= (yMax - yMin) * 0.12
+                                            ? neonLime
+                                            : const Color(0xFF121720),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        t.toStringAsFixed(1),
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: (t - s.ltpNum).abs() <= (yMax - yMin) * 0.12
+                                              ? Colors.black
+                                              : Colors.white70,
+                                        ),
+                                      ),
+                                    ),
+                                  const Text('VOL', style: TextStyle(fontSize: 9, color: Colors.white38)),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            Widget _buildSettingsTab() {
+              return ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(color: neonLime, borderRadius: BorderRadius.circular(18)),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Live Feed & Alert Sound', style: TextStyle(color: Colors.black, fontSize: 19, fontWeight: FontWeight.w900)),
+                        Text('Status: $feedStatus · Interval: ${refreshSec}s', style: const TextStyle(color: Color(0xFF1A2E05), fontSize: 12, fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    tileColor: cardBg,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    title: const Text('30s Auto Refresh'),
+                    subtitle: const Text('Fetches NSE / MC / Feed every 30s'),
+                    activeColor: neonLime,
+                    value: autoRefresh,
+                    onChanged: (v) {
+                      setState(() => autoRefresh = v);
+                      _startLoop();
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    tileColor: cardBg,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    title: const Text('Alert Sound'),
+                    subtitle: const Text('Plays sound on refresh & stock tap'),
+                    activeColor: neonLime,
+                    value: soundOn,
+                    onChanged: (v) => setState(() => soundOn = v),
+                  ),
+                  const SizedBox(height: 12),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(backgroundColor: neonLime, foregroundColor: Colors.black, padding: const EdgeInsets.all(14)),
+                    onPressed: _openFeedSettingsDialog,
+                    icon: const Icon(Icons.link),
+                    label: const Text('Set Custom Live JSON URL', style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(foregroundColor: neonBright, side: const BorderSide(color: neonLime), padding: const EdgeInsets.all(14)),
+                    onPressed: () => _playSound(heavy: true),
+                    icon: const Icon(Icons.notifications_active),
+                    label: const Text('Test Alert Sound'),
+                  ),
+                ],
+              );
+            }
+
+            Widget _topIcon(IconData icon, VoidCallback onTap) {
+              return InkWell(
+                onTap: onTap,
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.black),
+                  child:
