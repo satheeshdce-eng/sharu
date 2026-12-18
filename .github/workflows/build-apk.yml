@@ -16,6 +16,10 @@ jobs:
           channel: 'stable'
       - run: flutter create --project-name morning_scanner --platforms android .
       - run: |
+          JAVA17_HOME=$(dirname $(dirname $(readlink -f $(which javac))))
+          echo "org.gradle.java.home=$JAVA17_HOME" >> android/gradle.properties
+          echo "org.gradle.jvmargs=-Xmx2048m" >> android/gradle.properties
+      - run: |
           cat << 'EOF' > lib/main.dart
           import 'dart:async';
           import 'dart:convert';
