@@ -16,36 +16,6 @@ jobs:
           channel: 'stable'
       - run: flutter create --project-name morning_scanner --platforms android .
       - run: |
-          if [ -f "3575.jpg" ]; then
-            mkdir -p assets
-            cp "3575.jpg" assets/logo.jpg
-          elif [ -f "logo.jpg" ]; then
-            mkdir -p assets
-            cp "logo.jpg" assets/logo.jpg
-          else
-            echo "Photo not found yet"
-            exit 1
-          fi
-      - run: |
-          python3 -c '
-          with open("pubspec.yaml", "r") as f:
-              content = f.read()
-          if "flutter_launcher_icons:" not in content:
-              content += """
-          dev_dependencies:
-            flutter_launcher_icons: ^0.13.1
-
-          flutter_launcher_icons:
-            android: true
-            ios: false
-            image_path: "assets/logo.jpg"
-          """
-          with open("pubspec.yaml", "w") as f:
-              f.write(content)
-          '
-      - run: flutter pub get
-      - run: dart run flutter_launcher_icons
-      - run: |
           cat << 'EOF' > lib/main.dart
           import 'dart:async';
           import 'dart:convert';
@@ -161,7 +131,7 @@ jobs:
                 isMcTrending: j['isMcTrending'] == true,
                 isTopMove: j['isTopMove'] != false,
                 reason: (j['reason'] ?? '9:15–9:25 Top Move').toString(),
-                candles: _generateCandles(parsed, 22),
+                candles: _generateCandles(parsed, 20),
               );
             }
           }
@@ -177,15 +147,15 @@ jobs:
           }
 
           List<CandlePoint> _generateCandles(double base, int count) {
-            final rnd = Random(base.toInt() + 19);
-            double cur = base * 0.982;
+            final rnd = Random(base.toInt() + 29);
+            double cur = base * 0.984;
             final list = <CandlePoint>[];
             for (int i = 0; i < count; i++) {
-              final step = (rnd.nextDouble() - 0.43) * (base * 0.0065);
+              final step = (rnd.nextDouble() - 0.42) * (base * 0.006);
               final open = cur;
               final close = max(1.0, (i == count - 1) ? base : open + step);
-              final high = max(open, close) + rnd.nextDouble() * (base * 0.004);
-              final low = max(1.0, min(open, close) - rnd.nextDouble() * (base * 0.004));
+              final high = max(open, close) + rnd.nextDouble() * (base * 0.0038);
+              final low = max(1.0, min(open, close) - rnd.nextDouble() * (base * 0.0038));
               final vol = 25 + rnd.nextDouble() * 75;
               list.add(CandlePoint(open: open, high: high, low: low, close: close, volume: vol));
               cur = close;
@@ -206,14 +176,15 @@ jobs:
             String filterMode = 'ALL';
             bool autoRefresh = true;
             bool soundEnabled = true;
-            int refreshSeconds = 15;
-            String lastSyncTime = 'Ready';
-            String liveJsonUrl = '';
+            int refreshSeconds = 30;
+            int countdown = 30;
+            String lastSyncTime = 'Live';
             int selectedStockIndex = 0;
             int refreshCycle = 0;
             Timer? _timer;
             late final AnimationController _glowCtrl;
-            late final AnimationController _listAnimCtrl;
+            late final AnimationController _slideCtrl;
+            late final AnimationController _flashCtrl;
 
             static const Color neonLime = Color(0xFFA3E635);
             static const Color neonLimeBright = Color(0xFFBEF264);
@@ -234,7 +205,7 @@ jobs:
                 isMcTrending: true,
                 isTopMove: true,
                 reason: 'MC Trending + 9:15–9:25 High Break',
-                candles: _generateCandles(7145.50, 22),
+                candles: _generateCandles(7145.50, 20),
               ),
               StockPick(
                 symbol: 'HAL',
@@ -249,7 +220,7 @@ jobs:
                 isMcTrending: true,
                 isTopMove: true,
                 reason: 'MC Top Trending + Strong Volume',
-                candles: _generateCandles(4420.00, 22),
+                candles: _generateCandles(4420.00, 20),
               ),
               StockPick(
                 symbol: 'ICICIBANK',
@@ -264,7 +235,7 @@ jobs:
                 isMcTrending: false,
                 isTopMove: true,
                 reason: 'Top 9:15–9:25 Morning Momentum',
-                candles: _generateCandles(1298.20, 22),
+                candles: _generateCandles(1298.20, 20),
               ),
             ];
 
@@ -273,27 +244,39 @@ jobs:
               super.initState();
               _glowCtrl = AnimationController(
                 vsync: this,
-                duration: const Duration(milliseconds: 1600),
+                duration: const Duration(milliseconds: 1500),
               )..repeat(reverse: true);
 
-              _listAnimCtrl = AnimationController(
+              _slideCtrl = AnimationController(
+                vsync: this,
+                duration: const Duration(milliseconds: 750),
+              )..forward();
+
+              _flashCtrl = AnimationController(
                 vsync: this,
                 duration: const Duration(milliseconds: 650),
-              )..forward();
+              );
 
               _startTimer();
             }
 
-            void _playAlertSound() {
+            void _playSound() {
               if (!soundEnabled) return;
               SystemSound.play(SystemSoundType.alert);
             }
 
             void _startTimer() {
               _timer?.cancel();
+              countdown = refreshSeconds;
               if (!autoRefresh) return;
-              _timer = Timer.periodic(Duration(seconds: refreshSeconds), (_) {
-                _runRefreshCycle();
+              _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+                if (!mounted) return;
+                if (countdown > 1) {
+                  setState(() => countdown--);
+                } else {
+                  setState(() => countdown = refreshSeconds);
+                  _runRefreshCycle();
+                }
               });
             }
 
@@ -308,13 +291,13 @@ jobs:
                 refreshCycle++;
                 lastSyncTime = '$hh:$mm';
                 picks = picks.map((s) {
-                  final deltaPct = (rnd.nextDouble() - 0.45) * 0.006;
+                  final deltaPct = (rnd.nextDouble() - 0.44) * 0.007;
                   final nextPrice = max(1.0, s.ltpNum * (1 + deltaPct));
                   final lastC = s.candles.last;
                   final newC = CandlePoint(
                     open: lastC.close,
-                    high: max(lastC.close, nextPrice) + rnd.nextDouble() * (nextPrice * 0.002),
-                    low: max(1.0, min(lastC.close, nextPrice) - rnd.nextDouble() * (nextPrice * 0.002)),
+                    high: max(lastC.close, nextPrice) + rnd.nextDouble() * (nextPrice * 0.0022),
+                    low: max(1.0, min(lastC.close, nextPrice) - rnd.nextDouble() * (nextPrice * 0.0022)),
                     close: nextPrice,
                     volume: 30 + rnd.nextDouble() * 70,
                   );
@@ -323,21 +306,23 @@ jobs:
                   return s.copyWith(
                     ltpNum: nextPrice,
                     ltp: _fmtPrice(nextPrice),
-                    change: '$sign${(deltaPct * 100 + 2.1).toStringAsFixed(2)}%',
+                    change: '$sign${(deltaPct * 100 + 2.2).toStringAsFixed(2)}%',
                     candles: updatedCandles,
                   );
                 }).toList();
               });
 
-              _listAnimCtrl.forward(from: 0.0);
-              _playAlertSound();
+              _slideCtrl.forward(from: 0.0);
+              _flashCtrl.forward(from: 0.0);
+              _playSound();
             }
 
             @override
             void dispose() {
               _timer?.cancel();
               _glowCtrl.dispose();
-              _listAnimCtrl.dispose();
+              _slideCtrl.dispose();
+              _flashCtrl.dispose();
               super.dispose();
             }
 
@@ -348,84 +333,6 @@ jobs:
                 return picks.where((s) => s.isTopMove).toList();
               }
               return picks;
-            }
-
-            void _openLiveFeedDialog() {
-              final urlCtrl = TextEditingController(text: liveJsonUrl);
-              final jsonCtrl = TextEditingController(
-                text: jsonEncode([
-                  {
-                    'symbol': 'RELIANCE',
-                    'ltp': '₹2,945.00',
-                    'change': '+2.35%',
-                    'volumeRatio': '2.7x Avg',
-                    'entry': '₹2,950',
-                    'stopLoss': '₹2,925',
-                    'target': '₹2,995',
-                    'isMcTrending': true,
-                    'isTopMove': true,
-                    'reason': 'MC Trending + 9:15–9:25 Breakout'
-                  }
-                ]),
-              );
-              showDialog(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  backgroundColor: cardSurface,
-                  title: const Text('Live Feed & JSON', style: TextStyle(fontSize: 16, color: neonLime)),
-                  content: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        TextField(
-                          controller: urlCtrl,
-                          style: const TextStyle(fontSize: 12),
-                          decoration: const InputDecoration(
-                            labelText: 'Live JSON Endpoint URL (Optional)',
-                            hintText: 'https://...',
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: jsonCtrl,
-                          maxLines: 6,
-                          style: const TextStyle(fontSize: 12),
-                          decoration: const InputDecoration(
-                            labelText: 'Instant JSON Paste',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: neonLime, foregroundColor: Colors.black),
-                      onPressed: () {
-                        liveJsonUrl = urlCtrl.text.trim();
-                        try {
-                          final list = (jsonDecode(jsonCtrl.text) as List)
-                              .map((e) => StockPick.fromJson(Map<String, dynamic>.from(e as Map)))
-                              .toList();
-                          setState(() {
-                            picks = list;
-                            selectedStockIndex = 0;
-                          });
-                          _listAnimCtrl.forward(from: 0.0);
-                          _playAlertSound();
-                          Navigator.pop(ctx);
-                        } catch (_) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Invalid JSON')),
-                          );
-                        }
-                      },
-                      child: const Text('Apply'),
-                    ),
-                  ],
-                ),
-              );
             }
 
             void _openAddDialog() {
@@ -499,19 +406,76 @@ jobs:
                                 isMcTrending: mc,
                                 isTopMove: move,
                                 reason: rsnCtrl.text.trim(),
-                                candles: _generateCandles(price, 22),
+                                candles: _generateCandles(price, 20),
                               ),
                             );
                             selectedStockIndex = 0;
                           });
-                          _listAnimCtrl.forward(from: 0.0);
-                          _playAlertSound();
+                          _slideCtrl.forward(from: 0.0);
+                          _playSound();
                           Navigator.pop(ctx);
                         },
                         child: const Text('Save'),
                       ),
                     ],
                   ),
+                ),
+              );
+            }
+
+            void _openJsonDialog() {
+              final ctrl = TextEditingController(
+                text: jsonEncode([
+                  {
+                    'symbol': 'RELIANCE',
+                    'ltp': '₹2,945.00',
+                    'change': '+2.35%',
+                    'volumeRatio': '2.7x Avg',
+                    'entry': '₹2,950',
+                    'stopLoss': '₹2,925',
+                    'target': '₹2,995',
+                    'isMcTrending': true,
+                    'isTopMove': true,
+                    'reason': 'MC Trending + 9:15–9:25 Breakout'
+                  }
+                ]),
+              );
+              showDialog(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  backgroundColor: cardSurface,
+                  title: const Text('Import JSON List', style: TextStyle(fontSize: 16, color: neonLime)),
+                  content: TextField(
+                    controller: ctrl,
+                    maxLines: 7,
+                    style: const TextStyle(fontSize: 12),
+                    decoration: const InputDecoration(border: OutlineInputBorder()),
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(backgroundColor: neonLime, foregroundColor: Colors.black),
+                      onPressed: () {
+                        try {
+                          final list = (jsonDecode(ctrl.text) as List)
+                              .map((e) => StockPick.fromJson(Map<String, dynamic>.from(e as Map)))
+                              .toList();
+                          setState(() {
+                            picks = list;
+                            selectedStockIndex = 0;
+                          });
+                          _slideCtrl.forward(from: 0.0);
+                          _playSound();
+                          Navigator.pop(ctx);
+                        } catch (_) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Invalid JSON')),
+                          );
+                        }
+                      },
+                      child: const Text('Load'),
+                    ),
+                  ],
                 ),
               );
             }
@@ -567,10 +531,13 @@ jobs:
                     backgroundColor: Colors.transparent,
                     selectedItemColor: neonLimeBright,
                     unselectedItemColor: Colors.white54,
-                    onTap: (i) => setState(() => navIndex = i),
+                    onTap: (i) {
+                      setState(() => navIndex = i);
+                      if (i == 0) _slideCtrl.forward(from: 0.0);
+                    },
                     items: const [
                       BottomNavigationBarItem(icon: Icon(Icons.bolt), label: '9:30 List'),
-                      BottomNavigationBarItem(icon: Icon(Icons.candlestick_chart), label: 'Chart'),
+                      BottomNavigationBarItem(icon: Icon(Icons.candlestick_chart), label: 'Live Chart'),
                       BottomNavigationBarItem(icon: Icon(Icons.tune), label: 'Desk'),
                     ],
                   ),
@@ -582,13 +549,27 @@ jobs:
               final items = filteredPicks;
               return Column(
                 children: [
-                  Container(
-                    margin: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: neonLime,
-                      borderRadius: BorderRadius.circular(18),
-                    ),
+                  AnimatedBuilder(
+                    animation: _flashCtrl,
+                    builder: (context, child) {
+                      final f = sin(_flashCtrl.value * pi);
+                      return Container(
+                        margin: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: Color.lerp(neonLime, Colors.white, f * 0.25),
+                          borderRadius: BorderRadius.circular(18),
+                          boxShadow: [
+                            BoxShadow(
+                              color: neonLime.withOpacity(0.2 + 0.45 * f),
+                              blurRadius: 10 + 14 * f,
+                              spreadRadius: 1 + 2 * f,
+                            ),
+                          ],
+                        ),
+                        child: child,
+                      );
+                    },
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -605,8 +586,8 @@ jobs:
                             ),
                             Text(
                               autoRefresh
-                                  ? '15s Auto Sync #$refreshCycle · $lastSyncTime'
-                                  : 'Auto Sync: OFF',
+                                  ? 'Next in ${countdown}s · Cycle #$refreshCycle ($lastSyncTime)'
+                                  : 'Auto Refresh: OFF',
                               style: const TextStyle(
                                 color: Color(0xFF1A2E05),
                                 fontSize: 12,
@@ -624,7 +605,7 @@ jobs:
                             const SizedBox(width: 8),
                             _limeCircleBtn(Icons.sync, _runRefreshCycle),
                             const SizedBox(width: 8),
-                            _limeCircleBtn(Icons.data_object, _openLiveFeedDialog),
+                            _limeCircleBtn(Icons.data_object, _openJsonDialog),
                           ],
                         ),
                       ],
@@ -652,39 +633,36 @@ jobs:
                             itemBuilder: (context, index) {
                               final s = items[index];
                               final glowCol = s.isTopMove ? neonLime : const Color(0xFFFACC15);
-                              final startDelay = min(0.6, index * 0.14);
-                              final curved = CurvedAnimation(
-                                parent: _listAnimCtrl,
-                                curve: Interval(startDelay, 1.0, curve: Curves.easeOutCubic),
+                              final beginAt = min(0.55, index * 0.16);
+                              final anim = CurvedAnimation(
+                                parent: _slideCtrl,
+                                curve: Interval(beginAt, 1.0, curve: Curves.easeOutBack),
                               );
 
                               return AnimatedBuilder(
-                                animation: Listenable.merge([_glowCtrl, curved]),
+                                animation: Listenable.merge([_glowCtrl, anim]),
                                 builder: (context, child) {
-                                  final pulse = 0.5 + 0.5 * sin((_glowCtrl.value + index * 0.3) * pi);
-                                  final slideY = (1.0 - curved.value) * 24.0;
-                                  final scaleVal = 0.96 + 0.04 * curved.value;
+                                  final pulse = 0.5 + 0.5 * sin((_glowCtrl.value + index * 0.35) * pi);
+                                  final dx = (1.0 - anim.value) * 90.0;
+                                  final dy = (1.0 - anim.value) * 16.0;
 
                                   return Opacity(
-                                    opacity: curved.value.clamp(0.0, 1.0),
+                                    opacity: anim.value.clamp(0.0, 1.0),
                                     child: Transform.translate(
-                                      offset: Offset(0, slideY),
-                                      child: Transform.scale(
-                                        scale: scaleVal,
-                                        child: Container(
-                                          margin: const EdgeInsets.only(bottom: 12),
-                                          decoration: BoxDecoration(
-                                            borderRadius: BorderRadius.circular(16),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: glowCol.withOpacity(0.14 + 0.24 * pulse),
-                                                blurRadius: 12 + 8 * pulse,
-                                                spreadRadius: 0.5 + pulse,
-                                              ),
-                                            ],
-                                          ),
-                                          child: child,
+                                      offset: Offset(dx, dy),
+                                      child: Container(
+                                        margin: const EdgeInsets.only(bottom: 12),
+                                        decoration: BoxDecoration(
+                                          borderRadius: BorderRadius.circular(16),
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: glowCol.withOpacity(0.14 + 0.24 * pulse),
+                                              blurRadius: 12 + 8 * pulse,
+                                              spreadRadius: 0.5 + pulse,
+                                            ),
+                                          ],
                                         ),
+                                        child: child,
                                       ),
                                     ),
                                   );
@@ -705,7 +683,7 @@ jobs:
                                     decoration: BoxDecoration(
                                       color: cardSurface,
                                       borderRadius: BorderRadius.circular(16),
-                                      border: Border.all(color: glowCol.withOpacity(0.6)),
+                                      border: Border.all(color: glowCol.withOpacity(0.65)),
                                     ),
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -723,8 +701,8 @@ jobs:
                                             Column(
                                               crossAxisAlignment: CrossAxisAlignment.end,
                                               children: [
-                                                Text(s.ltp, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                                                Text(s.change, style: const TextStyle(fontSize: 12, color: neonLimeBright, fontWeight: FontWeight.w700)),
+                                                Text(s.ltp, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: neonLimeBright)),
+                                                Text(s.change, style: const TextStyle(fontSize: 12, color: Color(0xFF4ADE80), fontWeight: FontWeight.w700)),
                                               ],
                                             ),
                                           ],
@@ -745,7 +723,7 @@ jobs:
                                             _lvl('Entry', s.entry, Colors.white),
                                             _lvl('SL', s.stopLoss, const Color(0xFFF87171)),
                                             _lvl('Target', s.target, neonLimeBright),
-                                            const Icon(Icons.show_chart, color: neonLime, size: 22),
+                                            const Icon(Icons.candlestick_chart, color: neonLime, size: 22),
                                           ],
                                         ),
                                       ],
@@ -762,7 +740,7 @@ jobs:
 
             Widget _buildChartTab() {
               if (picks.isEmpty) {
-                return const Center(child: Text('Add a stock to view chart', style: TextStyle(color: Colors.white54)));
+                return const Center(child: Text('Add a stock to view live chart', style: TextStyle(color: Colors.white54)));
               }
               final idx = selectedStockIndex.clamp(0, picks.length - 1);
               final s = picks[idx];
@@ -774,6 +752,9 @@ jobs:
                 if (c.low < minP) minP = c.low;
                 if (c.high > maxP) maxP = c.high;
               }
+              final midP = (maxP + minP) / 2;
+              final qHigh = (maxP + midP) / 2;
+              final qLow = (minP + midP) / 2;
 
               return Padding(
                 padding: const EdgeInsets.all(12),
@@ -807,7 +788,7 @@ jobs:
                       decoration: BoxDecoration(
                         color: cardSurface,
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: const Color(0xFF1E242B)),
+                        border: Border.all(color: neonLime.withOpacity(0.35)),
                       ),
                       child: Column(
                         children: [
@@ -818,14 +799,14 @@ jobs:
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(s.symbol, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
-                                  Text(s.reason, style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                                  Text('Next tick: ${countdown}s · ${s.reason}', style: const TextStyle(fontSize: 11, color: Colors.white60)),
                                 ],
                               ),
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
-                                  Text(s.ltp, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: neonLimeBright)),
-                                  Text(s.change, style: const TextStyle(fontSize: 11, color: neonLimeBright)),
+                                  Text('LTP ${s.ltp}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: neonLimeBright)),
+                                  Text(s.change, style: const TextStyle(fontSize: 11, color: Color(0xFF4ADE80))),
                                 ],
                               ),
                             ],
@@ -859,7 +840,7 @@ jobs:
                           children: [
                             Expanded(
                               child: CustomPaint(
-                                painter: RealisticCandlePainter(
+                                painter: CrispPriceChartPainter(
                                   candles: s.candles,
                                   minP: minP,
                                   maxP: maxP,
@@ -869,23 +850,18 @@ jobs:
                             ),
                             const SizedBox(width: 6),
                             SizedBox(
-                              width: 58,
+                              width: 64,
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
-                                  Text(maxP.toStringAsFixed(1), style: const TextStyle(fontSize: 10, color: Colors.white70)),
-                                  Text(((maxP + minP) / 2).toStringAsFixed(1), style: const TextStyle(fontSize: 10, color: Colors.white54)),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                    decoration: BoxDecoration(color: neonLime, borderRadius: BorderRadius.circular(4)),
-                                    child: Text(
-                                      s.ltpNum.toStringAsFixed(1),
-                                      style: const TextStyle(fontSize: 10, color: Colors.black, fontWeight: FontWeight.bold),
-                                    ),
-                                  ),
-                                  Text(minP.toStringAsFixed(1), style: const TextStyle(fontSize: 10, color: Colors.white70)),
-                                  const Text('VOL', style: TextStyle(fontSize: 9, color: Colors.white38)),
+                                  _axisTag(maxP.toStringAsFixed(1), const Color(0xFF1E293B), Colors.white),
+                                  _axisTag(qHigh.toStringAsFixed(1), Colors.transparent, Colors.white54),
+                                  _axisTag(midP.toStringAsFixed(1), Colors.transparent, Colors.white54),
+                                  _axisTag(s.ltpNum.toStringAsFixed(1), neonLime, Colors.black),
+                                  _axisTag(qLow.toStringAsFixed(1), Colors.transparent, Colors.white54),
+                                  _axisTag(minP.toStringAsFixed(1), const Color(0xFF1E293B), Colors.white),
+                                  const Text('C1 → C20', style: TextStyle(fontSize: 9, color: Colors.white38)),
                                 ],
                               ),
                             ),
@@ -894,6 +870,17 @@ jobs:
                       ),
                     ),
                   ],
+                ),
+              );
+            }
+
+            Widget _axisTag(String text, Color bg, Color fg) {
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+                decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(4)),
+                child: Text(
+                  text,
+                  style: TextStyle(fontSize: 10, color: fg, fontWeight: FontWeight.w700),
                 ),
               );
             }
@@ -936,8 +923,8 @@ jobs:
                   SwitchListTile(
                     tileColor: cardSurface,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    title: const Text('15s Auto Refresh', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Every 15s updates prices & animates list'),
+                    title: const Text('30s Auto Refresh', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text('Every 30s updates live price, slides & sounds'),
                     activeColor: neonLime,
                     value: autoRefresh,
                     onChanged: (v) {
@@ -950,7 +937,7 @@ jobs:
                     tileColor: cardSurface,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     title: const Text('Refresh Sound Alert', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Plays sound on each refresh & stock update'),
+                    subtitle: const Text('Plays alert sound every 30s on refresh'),
                     activeColor: neonLime,
                     value: soundEnabled,
                     onChanged: (v) => setState(() => soundEnabled = v),
@@ -965,8 +952,8 @@ jobs:
                     childAspectRatio: 1.55,
                     children: [
                       _shortcutTile('Add Stock', Icons.add_circle_outline, _openAddDialog),
-                      _shortcutTile('Live JSON', Icons.code, _openLiveFeedDialog),
-                      _shortcutTile('Test Sound', Icons.notifications_active, _playAlertSound),
+                      _shortcutTile('JSON Import', Icons.code, _openJsonDialog),
+                      _shortcutTile('Refresh Now', Icons.sync, _runRefreshCycle),
                       _shortcutTile('Clear List', Icons.delete_outline, () => setState(() => picks.clear())),
                     ],
                   ),
@@ -1016,7 +1003,10 @@ jobs:
                 selected: sel,
                 selectedColor: neonLime,
                 backgroundColor: cardSurface,
-                onSelected: (_) => setState(() => filterMode = mode),
+                onSelected: (_) {
+                  setState(() => filterMode = mode);
+                  _slideCtrl.forward(from: 0.0);
+                },
               );
             }
 
@@ -1039,13 +1029,13 @@ jobs:
             }
           }
 
-          class RealisticCandlePainter extends CustomPainter {
+          class CrispPriceChartPainter extends CustomPainter {
             final List<CandlePoint> candles;
             final double minP;
             final double maxP;
             final double ltp;
 
-            RealisticCandlePainter({
+            CrispPriceChartPainter({
               required this.candles,
               required this.minP,
               required this.maxP,
@@ -1055,12 +1045,12 @@ jobs:
             @override
             void paint(Canvas canvas, Size size) {
               if (candles.isEmpty) return;
-              final chartH = size.height * 0.76;
-              final volTop = size.height * 0.80;
-              final volH = size.height * 0.18;
+              final chartH = size.height * 0.78;
+              final volTop = size.height * 0.82;
+              final volH = size.height * 0.16;
 
               final gridPaint = Paint()
-                ..color = Colors.white.withOpacity(0.06)
+                ..color = Colors.white.withOpacity(0.08)
                 ..strokeWidth = 1;
 
               for (int g = 0; g <= 4; g++) {
@@ -1070,7 +1060,7 @@ jobs:
 
               final span = (maxP - minP) <= 0 ? 1.0 : (maxP - minP);
               double yForPrice(double p) =>
-                  chartH - ((p - minP) / span) * (chartH - 14) - 7;
+                  chartH - ((p - minP) / span) * (chartH - 12) - 6;
 
               double maxV = 1;
               for (final c in candles) {
@@ -1078,8 +1068,8 @@ jobs:
               }
 
               final stepW = size.width / candles.length;
-              final candleW = max(3.0, stepW * 0.58);
-              final emaPath = Path();
+              final candleW = max(3.5, stepW * 0.56);
+              final linePath = Path();
 
               for (int i = 0; i < candles.length; i++) {
                 final c = candles[i];
@@ -1090,50 +1080,50 @@ jobs:
                 canvas.drawLine(
                   Offset(cx, yForPrice(c.high)),
                   Offset(cx, yForPrice(c.low)),
-                  Paint()..color = col..strokeWidth = 1.3,
+                  Paint()..color = col..strokeWidth = 1.4,
                 );
 
                 final topY = yForPrice(max(c.open, c.close));
                 final botY = yForPrice(min(c.open, c.close));
                 canvas.drawRect(
-                  Rect.fromLTRB(cx - candleW / 2, topY, cx + candleW / 2, max(topY + 2, botY)),
+                  Rect.fromLTRB(cx - candleW / 2, topY, cx + candleW / 2, max(topY + 2.5, botY)),
                   Paint()..color = col,
                 );
 
                 final barH = (c.volume / maxV) * volH;
                 canvas.drawRect(
                   Rect.fromLTRB(cx - candleW / 2, volTop + volH - barH, cx + candleW / 2, volTop + volH),
-                  Paint()..color = col.withOpacity(0.45),
+                  Paint()..color = col.withOpacity(0.5),
                 );
 
-                final emaY = yForPrice((c.open + c.close) / 2);
+                final closeY = yForPrice(c.close);
                 if (i == 0) {
-                  emaPath.moveTo(cx, emaY);
+                  linePath.moveTo(cx, closeY);
                 } else {
-                  emaPath.lineTo(cx, emaY);
+                  linePath.lineTo(cx, closeY);
                 }
               }
 
               canvas.drawPath(
-                emaPath,
+                linePath,
                 Paint()
                   ..color = const Color(0xFFBEF264)
                   ..style = PaintingStyle.stroke
-                  ..strokeWidth = 1.6,
+                  ..strokeWidth = 1.8,
               );
 
-              final ltpY = yForPrice(ltp);
+              final ltpY = yForPrice(ltp).clamp(4.0, chartH - 4.0);
               canvas.drawLine(
                 Offset(0, ltpY),
                 Offset(size.width, ltpY),
                 Paint()
-                  ..color = const Color(0xFFA3E635).withOpacity(0.85)
-                  ..strokeWidth = 1.1,
+                  ..color = const Color(0xFFA3E635)
+                  ..strokeWidth = 1.3,
               );
             }
 
             @override
-            bool shouldRepaint(covariant RealisticCandlePainter oldDelegate) => true;
+            bool shouldRepaint(covariant CrispPriceChartPainter oldDelegate) => true;
           }
           EOF
       - run: flutter pub get
